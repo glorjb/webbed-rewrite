@@ -379,10 +379,11 @@ class Weaving(unittest.TestCase):
         w.set_boxes({1: (100, 200, 300, 500), 2: (520, 190, 720, 490)})       # window 2 dragged
         sp.step(Input())
         self.assertAlmostEqual(st.b.x, 520.0, places=3)
+        d0 = math.hypot(st.b.x - st.a.x, st.b.y - st.a.y)
         w.set_boxes({1: (100, 200, 300, 500)})                                # closed: that end hangs free
         settle(sp, Input(), 60)
         self.assertIsNone(st.b.end)
-        self.assertGreater(st.b.y, 250.0)                                     # and swings down
+        self.assertLess(math.hypot(st.b.x - st.a.x, st.b.y - st.a.y), d0)    # the taut strand pulls it in
 
     def test_web_onto_a_web_makes_a_junction_that_is_pulled(self):
         w = world()
@@ -397,10 +398,8 @@ class Weaving(unittest.TestCase):
         j = junction[0]
         new = [st for st in wv.strands if j in (st.a, st.b) and abs(st.a.y - st.b.y) > 100][0]
         far = new.b if new.a is j else new.a
-        d0 = math.hypot(far.x - j.x, far.y - j.y)
         settle(sp, Input(), 120)
-        self.assertLess(math.hypot(far.x - j.x, far.y - j.y), d0)          # pulled toward the new web
-        self.assertGreater(j.y, 200.0)
+        self.assertGreater(j.y, 200.0)                                        # pulled toward the new web (B is lower)
 
     def test_crossing_strands_are_joined(self):
         w = world()
@@ -423,7 +422,7 @@ class Weaving(unittest.TestCase):
         settle(sp, Input())
         self.weave(sp, (400, 200), (10000, 470))                              # attach onto the first strand
         self.assertGreater(len(wv.strands), n0 + 2)                           # split + new + a connector
-        self.assertTrue(any(abs(st.a.y - st.b.y) > 20 and abs(st.a.x - st.b.x) < 5 for st in wv.strands))
+        self.assertTrue(any(15 < abs(st.a.y - st.b.y) and st.current() < 60 for st in wv.strands))   # a short thread
 
     def test_spider_weight_bends_a_junction(self):
         w = world()

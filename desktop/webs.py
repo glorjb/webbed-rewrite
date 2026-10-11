@@ -33,7 +33,10 @@ CONNECT_RADIUS = 45.0      # APPROX: connector strands reach strands this close 
 CONNECTORS = 2             # APPROX: at most this many connectors per junction
 MIN_STRAND = 4.0
 GRAPPLE_HOLD = 0.8         # DESKTOP: a grappled web node is pulled with at most 80 % of what its strands can hold
-PRETENSION = 0.97          # APPROX: rest length / spanned distance of a new strand (~0.6 N with the recovered stretch)
+PRETENSION = 0.90          # DESKTOP: rest length / spanned distance of a new strand: webs are spun taut
+TAUT_GAIN = 4.0            # DESKTOP (user choice): tension keeps rising with stretch (stiff spring, no 1 N cap), so
+                           # webs and cobwebs stay tense under load instead of sagging into deep Vs as the game's
+                           # capped formula would
 MASS_SPIDER = m.player_mass_kg()
 
 
@@ -107,7 +110,11 @@ class Strand:
         return math.hypot(self.b.x - self.a.x, self.b.y - self.a.y)
 
     def tension(self):
-        return m.web_tension_magnitude(self.current(), self.length, self.stretch, PULL)   # RECOVERED (N)
+        """Strand tension (N). The game caps it at web_pull_power (web_tension_magnitude); here it keeps rising
+        with stretch (TAUT_GAIN) so webs stay tense."""
+        over = (self.current() - self.length) / self.stretch
+        f = PULL * TAUT_GAIN * over
+        return f if f > 0.1 else 0.0
 
     def closest(self, x, y):
         """(distance, t along the strand, point) of the closest point to (x, y)."""
