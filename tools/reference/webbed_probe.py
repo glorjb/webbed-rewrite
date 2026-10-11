@@ -175,18 +175,55 @@ class Mem:
         b = self.raw(a, 16)
         if not b:
             return None
-        kind = struct.unpack_from('<I', b, 12)[0] & 0xFFFFFF
-        if kind == 0:
-            return struct.unpack_from('<d', b, 0)[0]
-        if kind == 13:
-            return bool(struct.unpack_from('<d', b, 0)[0])
-        if kind == 7:
-            return struct.unpack_from('<i', b, 0)[0]
-        if kind == 10:
-            return struct.unpack_from('<q', b, 0)[0]
-        if kind == 5:
+        return decode_rvalue(b, 0)
+
+    def rvalues(self, ptrs):
+        """Several RValues with as few reads as possible: pointers close together in the heap are read as one
+        block (same bytes as one read per value, fewer syscalls). Returns {ptr: value}."""
+        out, gap, span = {}, RV_CLUSTER_GAP, RV_CLUSTER_SPAN
+        ps = sorted(set(ptrs))
+        i = 0
+        while i < len(ps):
+            j = i
+            while j + 1 < len(ps) and ps[j + 1] - ps[j] <= gap and ps[j + 1] + 16 - ps[i] <= span:
+                j += 1
+            if j == i:
+                out[ps[i]] = self.rvalue(ps[i])
+            else:
+                blk = self.raw_once(ps[i], ps[j] + 16 - ps[i])
+                for q in ps[i:j + 1]:
+                    out[q] = decode_rvalue(blk, q - ps[i]) if blk else self.rvalue(q)
+            i = j + 1
+        return out
+
+    def raw_once(self, a, n):
+        """Like raw() without caching a buffer per size (block sizes vary)."""
+        b = ctypes.create_string_buffer(n)
+        self.reads += 1
+        if not k32.ReadProcessMemory(self.h, ctypes.c_void_p(a), b, n, ctypes.byref(self._got)) or self._got.value != n:
             return None
-        return '<kind%d>' % kind
+        return b.raw
+
+
+BATCH_RVALUES = True         # Game.vars reads neighbouring RValues as one block
+RV_CLUSTER_GAP = 512          # bytes between two RValues still read as one block
+RV_CLUSTER_SPAN = 8192        # largest block
+
+
+def decode_rvalue(b, o):
+    """Decode the 16-byte RValue at offset o of b."""
+    kind = struct.unpack_from('<I', b, o + 12)[0] & 0xFFFFFF
+    if kind == 0:
+        return struct.unpack_from('<d', b, o)[0]
+    if kind == 13:
+        return bool(struct.unpack_from('<d', b, o)[0])
+    if kind == 7:
+        return struct.unpack_from('<i', b, o)[0]
+    if kind == 10:
+        return struct.unpack_from('<q', b, o)[0]
+    if kind == 5:
+        return None
+    return '<kind%d>' % kind
 
 
 # ------------------------------------------------------------------------------------------ game reads
@@ -258,9 +295,11 @@ class Game:
         if not blob:
             return res
         want = {self.var_ids[n]: n for n in names if n in self.var_ids}
-        for vptr, key, hsh in struct.iter_unpack('<IiI', blob):
-            if hsh and key in want and vptr:
-                res[want[key]] = self.m.rvalue(vptr)
+        found = [(want[key], vptr) for vptr, key, hsh in struct.iter_unpack('<IiI', blob)
+                 if hsh and key in want and vptr]
+        vals = self.m.rvalues([vp for _, vp in found]) if BATCH_RVALUES else {vp: self.m.rvalue(vp) for _, vp in found}
+        for name, vp in found:
+            res[name] = vals[vp]
         return res
 
     def walk(self):
