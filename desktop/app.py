@@ -149,10 +149,8 @@ class App:
             self.node = None
         self.mons = WE.monitors()
         self.overlays = []
-        by_name = {s.name(): s for s in qapp.screens()}
         for mo in self.mons:
-            scr = by_name.get(mo['device']) or qapp.primaryScreen()
-            self.overlays.append(Overlay(self, scr, mo))
+            self.overlays.append(Overlay(self, self.screen_for(qapp, mo), mo))
         self.primary = next((o for o, mo in zip(self.overlays, self.mons) if mo['primary']), self.overlays[0])
         works = [tuple(v / self.K for v in mo['work']) for mo in sorted(self.mons, key=lambda m: not m['primary'])]
         self.world = World(works)
@@ -181,6 +179,19 @@ class App:
         self.uia_sources = set()
         self.uia_tops = set()
         self.last_debug_paint = 0.0
+
+    @staticmethod
+    def screen_for(qapp, mo):
+        """The QScreen of a monitor. Matched by position: Qt keeps each screen's native top-left (and scales only
+        its size), while its name is often the model (e.g. LS24F32xG), not the Windows device name."""
+        l, t = mo['rect'][0], mo['rect'][1]
+        for scr in qapp.screens():
+            g = scr.geometry()
+            if (g.x(), g.y()) == (l, t) or scr.name() == mo['device']:
+                return scr
+        w, h = mo['rect'][2] - l, mo['rect'][3] - t
+        return min(qapp.screens(), key=lambda s: abs(s.geometry().x() - l) + abs(s.geometry().y() - t)
+                   + abs(s.size().width() * s.devicePixelRatio() - w))
 
     def start(self):
         for o in self.overlays:
@@ -400,7 +411,7 @@ class App:
                                    o.mon['rect'][3] - o.mon['rect'][1])
                 if mr.intersects(u):
                     o.update(o.to_logical(u.intersected(mr)))
-            if self.debug_boxes and now - self.last_debug_paint > 0.2:
+            if self.debug_boxes and now - self.last_debug_paint > 0.1:
                 self.last_debug_paint = now
                 self.update_all()
             self.fps_frames += 1

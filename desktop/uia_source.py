@@ -32,9 +32,9 @@ _ENUM = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 PAGE_CHILD_CLASSES = ('Chrome_RenderWidgetHostHWND',)
 MAX_ELEMENTS = 160
 SCAN_BUDGET_S = 0.3
-FG_MAX_AGE_S, BG_MAX_AGE_S = 2.5, 8.0
+FG_MAX_AGE_S, BG_MAX_AGE_S = 0.8, 3.0
 POLL_S = 0.08
-SETTLE_S = 0.45
+SETTLE_S = 0.3
 
 # UI Automation control type ids
 BUTTON, CHECKBOX, IMAGE, HYPERLINK, LISTITEM, EDIT, CUSTOM, GROUP = (50000, 50002, 50006, 50005, 50007, 50004,
@@ -147,7 +147,7 @@ class UIASource:
                 pass
             now = time.monotonic()
             settled = [h for h, t in list(self._dirty.items()) if now - t > SETTLE_S]
-            if settled or now - last_full > 0.5:
+            if settled or now - last_full > 0.25:
                 for h in settled:
                     self._dirty.pop(h, None)
                     with self.lock:
