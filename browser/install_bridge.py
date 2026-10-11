@@ -20,6 +20,8 @@ BROWSER_KEYS = {
     'Chrome / Opera': r'Software\Google\Chrome\NativeMessagingHosts',
     'Edge': r'Software\Microsoft\Edge\NativeMessagingHosts',
     'Brave': r'Software\BraveSoftware\Brave-Browser\NativeMessagingHosts',
+    'Opera (own key)': r'Software\Opera Software\NativeMessagingHosts',
+    'Chromium': r'Software\Chromium\NativeMessagingHosts',
 }
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOST_DIR = os.path.join(HERE, 'host')

@@ -171,6 +171,16 @@ def browser_viewports(tops):
     return out
 
 
+def client_rect(hwnd):
+    """Client area in physical screen px (per-monitor DPI aware process)."""
+    r = wintypes.RECT()
+    if not user32.GetClientRect(hwnd, ctypes.byref(r)):
+        return None
+    pt = wintypes.POINT(0, 0)
+    user32.ClientToScreen(hwnd, ctypes.byref(pt))
+    return (pt.x, pt.y, pt.x + r.right, pt.y + r.bottom)
+
+
 def foreground():
     return int(user32.GetForegroundWindow() or 0)
 

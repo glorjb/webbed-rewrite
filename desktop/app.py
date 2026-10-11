@@ -28,6 +28,7 @@ from desktop import sprites as SP             # noqa: E402
 from desktop import winenv as WE              # noqa: E402
 from desktop.spider import Spider, World, Input, LEGSPAN   # noqa: E402
 from desktop.browser_bridge import BrowserSource          # noqa: E402
+from desktop import uia_source as UIA                      # noqa: E402
 
 user32 = ctypes.windll.user32
 user32.GetWindowLongW.restype = ctypes.c_long
@@ -146,6 +147,9 @@ class App:
         self.fps_frames, self.fps_t, self.fps = 0, time.perf_counter(), 0.0
         self.tops, self.viewports = [], []
         self.browser = BrowserSource(self.world, self.K)
+        self.uia = UIA.UIASource()
+        self.uia_sources = set()
+        self.uia_tops = set()
         self.last_debug_paint = 0.0
 
     def start(self):
@@ -161,6 +165,7 @@ class App:
             print('browser bridge listening on 127.0.0.1:%d' % self.browser.server.port, flush=True)
         else:
             print('browser bridge NOT available (%s); outer windows only' % self.browser.server.error, flush=True)
+        self.uia.start()
         self.refresh_windows()
         self.wtimer = QtCore.QTimer()
         self.wtimer.timeout.connect(self.refresh_windows)
@@ -183,7 +188,29 @@ class App:
         except OSError:
             return
         self.tops = tops
+        self.uia.set_targets([(t['hwnd'], t['rect'], t['class']) for t in tops if not t['tool']])
+        self.update_uia()
         self.rebuild_windows()
+
+    def update_uia(self):
+        """UI Automation elements of application windows -> platforms + anchors (browser windows that are covered by
+        the DOM bridge are skipped, their page is already a source)."""
+        res = self.uia.snapshot()
+        live, tops_used = set(), set()
+        for z, t in enumerate(self.tops):
+            r = res.get(t['hwnd'])
+            if r is None or t['hwnd'] in self.browser.matched_tops:
+                continue
+            covers = [u['rect'] for u in self.tops[:z] if not u['tool']]
+            cols = UIA.colliders_for_window(t['hwnd'], r, t['rect'], covers, self.K)
+            if cols:
+                src = 'uia:%d' % t['hwnd']
+                self.world.set_source(src, cols)
+                live.add(src)
+                tops_used.add(t['hwnd'])
+        for src in self.uia_sources - live:
+            self.world.clear_source(src)
+        self.uia_sources, self.uia_tops = live, tops_used
 
     def rebuild_windows(self):
         """Outer-window fallback: every visible, non-maximised application window is a solid box, except browser
@@ -194,7 +221,7 @@ class App:
             if t['maximized'] or t['tool']:
                 continue
             r = tuple(v / self.K for v in t['rect'])
-            if t['hwnd'] in self.browser.matched_tops:
+            if t['hwnd'] in self.browser.matched_tops or t['hwnd'] in self.uia_tops:
                 cols.append(CL.platform(t['hwnd'], 'windows', r[0], r[1], r[2], r[1]))
             else:
                 cols.append(CL.box(t['hwnd'], 'windows', *r))
@@ -209,7 +236,9 @@ class App:
             self.set_controls(not self.controls)
         elif what == 'debug':
             self.debug_boxes = not self.debug_boxes
-            print('debug view', 'ON' if self.debug_boxes else 'OFF', '- browser tabs:', self.browser.status, flush=True)
+            print('debug view', 'ON' if self.debug_boxes else 'OFF', '- browser tabs:', self.browser.status,
+                  '- UI Automation:', 'unavailable (%s)' % self.uia.error if self.uia.error else
+                  {h: len(r['els']) for h, r in self.uia.snapshot().items()}, flush=True)
             self.update_all()
         elif what == 'summon':
             c = self.cursor_game()
@@ -270,7 +299,8 @@ class App:
             self.jump_latch = j
             inp.grapple = 'web' in self.held or self.mouse_web
             inp.down = 'down' in self.held
-        if self.browser.update(self.tops, self.viewports):
+        docs = {h: r['doc'] for h, r in self.uia.snapshot().items() if r.get('doc')}
+        if self.browser.update(self.tops, self.viewports, docs):
             self.rebuild_windows()
         stepped = False
         while self.acc >= 1 / 60:
@@ -336,10 +366,17 @@ class App:
                 p.setPen(QtGui.QPen(QtGui.QColor(0, 255, 0, 170), 2))
                 p.drawRect(QtCore.QRectF(g[0] * S, g[1] * S, (g[2] - g[0]) * S, (g[3] - g[1]) * S))
             elif c.kind == 'platform':
-                p.setPen(QtGui.QPen(QtGui.QColor(0, 230, 255, 230), 3))
+                if c.source.startswith('uia:'):
+                    col = QtGui.QColor(255, 160, 0, 230)          # UI Automation elements
+                elif c.source.startswith('browser:'):
+                    col = QtGui.QColor(0, 230, 255, 230)          # page elements
+                else:
+                    col = QtGui.QColor(0, 255, 0, 200)            # window title-bar platforms
+                p.setPen(QtGui.QPen(col, 3))
                 p.drawLine(QtCore.QPointF(g[0] * S, g[1] * S), QtCore.QPointF(g[2] * S, g[3] * S))
-                p.setPen(QtGui.QColor(0, 230, 255, 200))
-                p.drawText(QtCore.QPointF(g[0] * S + 2, g[1] * S - 3), '%s:%s' % (c.source.split(':')[-1], c.cid))
+                if c.source.startswith('browser:'):
+                    p.setPen(col)
+                    p.drawText(QtCore.QPointF(g[0] * S + 2, g[1] * S - 3), '%s:%s' % (c.source.split(':')[-1], c.cid))
             else:
                 p.setPen(QtGui.QPen(QtGui.QColor(255, 0, 255, 120), 1, K.DashLine))
                 p.drawLine(QtCore.QPointF(g[0] * S, g[1] * S), QtCore.QPointF(g[2] * S, g[3] * S))

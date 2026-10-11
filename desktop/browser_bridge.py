@@ -18,6 +18,7 @@ import threading
 import time
 
 from desktop import colliders as C
+from desktop import winenv as WE
 
 PORT = 47811
 STALE_S = 3.0
@@ -92,14 +93,22 @@ class BridgeServer:
             return {t: m for t, (ts, m) in self.tabs.items()}
 
 
-def match_viewport(msg, viewports, tops):
-    """The on-screen page area that shows this tab, or None (tab hidden, browser minimised or covered)."""
+def match_viewport(msg, viewports, tops, clients=None):
+    """The on-screen page area that shows this tab, or None (tab hidden, browser minimised or covered).
+    `viewports`: page areas found as Chrome_RenderWidgetHostHWND children or UI Automation documents.
+    `clients`: {z: client rect} of Chromium windows without such a child (Opera GX): the page area is then taken as
+    the bottom-right part of the client area with the page's own size (browser UI above, sidebars on the left)."""
     if not msg.get('visible'):
         return None
     dpr = float(msg.get('dpr') or 1.0)
     w, h = msg['vw'] * dpr, msg['vh'] * dpr
     cands = [v for v in viewports
              if abs((v['rect'][2] - v['rect'][0]) - w) <= SIZE_TOL and abs((v['rect'][3] - v['rect'][1]) - h) <= SIZE_TOL]
+    if not cands and clients:
+        for z, c in clients.items():
+            if c[2] - c[0] >= w - SIZE_TOL and c[3] - c[1] >= h - SIZE_TOL:
+                cands.append({'top': tops[z]['hwnd'], 'z': z, 'rect': (round(c[2] - w), round(c[3] - h), c[2], c[3]),
+                              'guessed': True})
     if len(cands) <= 1:
         return cands[0] if cands else None
     # several equal-sized windows: closest to the window position the page reports (screenX/Y in DIP)
@@ -164,11 +173,28 @@ class BrowserSource:
         self.status = {}
         self.matched_tops = set()      # top-level hwnds whose page content is a collider source
 
-    def update(self, tops, viewports):
+    def update(self, tops, viewports, docs=None):
+        """docs: {top hwnd: web document rect} from UI Automation (exact page areas for any Chromium browser)."""
         tabs = self.server.snapshot()
         live, tops_used = set(), set()
+        clients = None
+        if tabs:
+            have = {v['top'] for v in viewports}
+            vps = list(viewports)
+            for z, t in enumerate(tops):
+                d = (docs or {}).get(t['hwnd'])
+                if d and t['class'] == 'Chrome_WidgetWin_1':
+                    vps.append({'top': t['hwnd'], 'z': z, 'rect': d, 'uia': True})
+                    have.add(t['hwnd'])
+            clients = {}
+            for z, t in enumerate(tops):
+                if t['class'] == 'Chrome_WidgetWin_1' and t['hwnd'] not in have:
+                    c = WE.client_rect(t['hwnd'])
+                    if c:
+                        clients[z] = c
+            viewports = vps
         for tab, msg in tabs.items():
-            vp = match_viewport(msg, viewports, tops)
+            vp = match_viewport(msg, viewports, tops, clients)
             src = 'browser:%s' % tab
             if vp is None:
                 continue
@@ -178,7 +204,8 @@ class BrowserSource:
             live.add(src)
             tops_used.add(vp['top'])
             self.status[tab] = {'viewport': vp['rect'], 'elements': len(msg.get('els', [])), 'colliders': len(cols),
-                                'dpr': msg.get('dpr')}
+                                'dpr': msg.get('dpr'),
+                                'placed_by': 'guess' if vp.get('guessed') else 'uia' if vp.get('uia') else 'hwnd'}
         for src in self.active - live:
             self.world.clear_source(src)
         self.active = live

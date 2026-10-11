@@ -216,5 +216,31 @@ class BrowserMapping(unittest.TestCase):
         self.assertEqual(sp.ground_id, 'floor')
 
 
+class OperaAndUIA(unittest.TestCase):
+    def test_page_area_guessed_from_client_rect_without_render_widget(self):
+        from desktop import browser_bridge as BB
+        tops = [{'hwnd': 7, 'rect': (0, 0, 2560, 1600), 'class': 'Chrome_WidgetWin_1', 'maximized': True,
+                 'tool': False}]
+        msg = {'visible': True, 'vw': 1660, 'vh': 980, 'dpr': 1.5, 'sx': 0, 'sy': 0}
+        # Opera GX: no Chrome_RenderWidgetHostHWND; client 2560 x 1600, sidebar on the left, toolbars on top
+        vp = BB.match_viewport(msg, [], tops, clients={0: (0, 0, 2560, 1600)})
+        self.assertEqual(vp['rect'], (2560 - 2490, 1600 - 1470, 2560, 1600))
+        self.assertTrue(vp['guessed'])
+        # an exact page area (render widget or UI Automation document) wins over the guess
+        exact = [{'top': 7, 'z': 0, 'rect': (64, 128, 2554, 1598)}]
+        self.assertEqual(BB.match_viewport(msg, exact, tops, clients={0: (0, 0, 2560, 1600)})['rect'], exact[0]['rect'])
+
+    def test_uia_elements_follow_their_window_and_are_clipped(self):
+        from desktop import uia_source as U
+        res = {'rect': (100, 100, 900, 700), 'els': [(50000, 200, 300, 400, 340), (50000, 120, 110, 880, 690)]}
+        cols = U.colliders_for_window(5, res, (150, 120, 950, 720), [], 1.0)       # window moved by (+50, +20)
+        tops = [c for c in cols if c.kind == 'platform']
+        self.assertEqual(len(tops), 1)                                             # the window-sized pane is skipped
+        self.assertEqual(tops[0].geom, (250.0, 320.0, 450.0, 320.0))
+        self.assertEqual(tops[0].source, 'uia:5')
+        cols = U.colliders_for_window(5, res, (100, 100, 900, 700), [(250, 0, 350, 400)], 1.0)
+        self.assertEqual(sorted(c.geom[:3:2] for c in cols if c.kind == 'platform'), [(200.0, 250.0), (350.0, 400.0)])
+
+
 if __name__ == '__main__':
     unittest.main()
