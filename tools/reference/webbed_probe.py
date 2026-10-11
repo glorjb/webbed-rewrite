@@ -58,9 +58,10 @@ INST_PREV = 0x14C             # CInstance -> previous active (verified live)
 ROOM_PHYS_WORLD = 0xB4
 WORLD_SPEED = 0x58            # int speed, int iterations, float m/px at +0x58..+0x63
 # CInstance fields, read as one block starting at +0x70
-CORE_AT, CORE_LEN = 0x70, 0xDC  # covers +0x70 .. +0x14B (phys, flags, id, object_index, image_angle, x, y, next)
+CORE_AT, CORE_LEN = 0x70, 0xE0  # covers +0x70 .. +0x14F (phys, flags, id, object_index, image_angle, x, y, next, prev)
 C_PHYS, C_FLAGS, C_ID, C_OBJ = 0x74 - CORE_AT, 0x80 - CORE_AT, 0x84 - CORE_AT, 0x88 - CORE_AT
 C_ANGLE, C_X, C_Y, C_NEXT = 0xAC - CORE_AT, 0xB8 - CORE_AT, 0xBC - CORE_AT, 0x148 - CORE_AT
+C_PREV = INST_PREV - CORE_AT
 INST_VARMAP = 0x2C            # CHashMap<int, RValue*>: [0]=size ... [4]=elements(12 B: value*, key, hash)
 BODY_LEN = 0x5C               # b2Body: pos +0x0C, angle +0x48, linvel +0x50, angvel +0x58
 
@@ -68,6 +69,10 @@ OBJ = {'oPlayer': 94, 'oIO': 68, 'oWeb': 107, 'oWebNode': 101, 'oWebNode_phantom
        'oWebshotNode': 106, 'oSkateboard': 311, 'oGiantSkateboard': 23}
 NODE_OBJS = (OBJ['oWebNode'], OBJ['oWebNode_phantom'], OBJ['oWebshotNode'])
 SKATE_OBJS = (OBJ['oSkateboard'], OBJ['oGiantSkateboard'])
+# The active list is ordered by layer; a new instance is inserted at the END of its layer's run, not at the list
+# tail (live 2026-10-11: new oWeb/oWebNode/oWebshotNode ids increase towards the end of the "Webs" run, which is
+# followed by another layer's instances). New web-layer instances are found by watching the run's end.
+WEB_LAYER_OBJS = (OBJ['oWeb'],) + NODE_OBJS
 # fast lane: state needed to classify every frame (support, webs, water, skateboard, jump)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # works under python -I as well
 from probe_vars import PLAYER_VARS, IO_VARS  # noqa: E402  (fast-lane variable lists, shared with the mock)
@@ -257,7 +262,8 @@ class Game:
         return {'phys': struct.unpack_from('<I', b, C_PHYS)[0], 'flags': struct.unpack_from('<I', b, C_FLAGS)[0],
                 'id': struct.unpack_from('<i', b, C_ID)[0], 'obj': struct.unpack_from('<I', b, C_OBJ)[0],
                 'image_angle': struct.unpack_from('<f', b, C_ANGLE)[0], 'x': struct.unpack_from('<f', b, C_X)[0],
-                'y': struct.unpack_from('<f', b, C_Y)[0], 'next': struct.unpack_from('<I', b, C_NEXT)[0]}
+                'y': struct.unpack_from('<f', b, C_Y)[0], 'next': struct.unpack_from('<I', b, C_NEXT)[0],
+                'prev': struct.unpack_from('<I', b, C_PREV)[0]}
 
     def world(self):
         room = self.room_ptr()
@@ -351,10 +357,14 @@ class Recorder:
         self.count = None
         self.recent = {}           # ptr -> expiry frame (new webs / nodes / web shots)
         self.new_events = []
-        self.want_ids = set()      # instance ids the fast lane saw referenced but could not find (shot node)
+        self.want_ids = set()
+        self.seen_new = set()      # ids already reported as new      # instance ids the fast lane saw referenced but could not find (shot node)
         self.locate_events = []    # where such instances sat in the active list (tail-tracking diagnostic)
         self.frame = None
         self.swept_once = False
+        self.web_tail = None       # last web-layer instance in list order, and the instance after it (or 0)
+        self.web_next = None
+        self.web_max_id = 0        # largest web-layer instance id seen
 
     # -- discovery (full walk; also run when cached pointers become invalid)
     def rediscover(self):
@@ -375,6 +385,8 @@ class Recorder:
         self.webs, self.nodes = webs, nodes
         self.room = self.g.room_ptr()
         self.focus = []
+        self.web_tail = self.web_next = None
+        self.locate_web_run()
 
     def require(self, scope, names):
         """Add variables to the fast lane (scope 'player' or 'io'); returns the names actually added."""
@@ -382,6 +394,63 @@ class Recorder:
         added = [n for n in names if n not in lst]
         lst.extend(added)
         return added
+
+    def locate_web_run(self, last=None):
+        """Find the end of the web layer's run (full walk unless `last` is given)."""
+        if last is None:
+            for p, c in self.g.walk():
+                if c['obj'] in WEB_LAYER_OBJS:
+                    last = (p, c)
+                    self.web_max_id = max(self.web_max_id, c['id'])
+        if last:
+            self.web_tail, self.web_next = last[0], last[1]['next']
+            self.web_max_id = max(self.web_max_id or 0, last[1]['id'])
+
+    def poll_web_run(self, frame):
+        """New web-layer instances (1 read per frame when nothing changed): the instance after the run's end gets
+        a new `prev`. Instance ids only grow, so everything at the run's end with an id above the largest id seen
+        is new; that also holds when the old last instance was destroyed."""
+        if not self.web_tail:
+            return
+        if self.web_next:
+            c = self.g.core(self.web_next)
+            if not c or (c['flags'] & 3) or c['obj'] in WEB_LAYER_OBJS:
+                self.web_tail = self.web_next = None        # boundary instance gone: the slow lane re-locates
+                self.new_events.append({'frame': frame, 'resync': 'web_run_boundary'})
+                return
+            p = c['prev']
+        else:
+            room = self.g.room_ptr()
+            p = self.g.m.u32(room + ROOM_LAST_ACTIVE) if room else None
+        if not p or p == self.web_tail:
+            return
+        found, ptr, steps = [], p, 0
+        while ptr and steps < 64:
+            c = self.g.core(ptr)
+            if not c or c['obj'] not in WEB_LAYER_OBJS or c['id'] <= self.web_max_id:
+                break
+            found.append((ptr, c))
+            ptr, steps = c['prev'], steps + 1
+        if steps >= 64:
+            self.new_events.append({'frame': frame, 'resync': 'web_run_overflow'})
+        for ptr, c in reversed(found):
+            self.note_new(ptr, c, frame, 'web_run')
+            self.web_max_id = max(self.web_max_id, c['id'])
+        self.web_tail = p
+
+    def note_new(self, ptr, c, frame, via):
+        if ptr in self.recent or c['id'] in self.seen_new:
+            return
+        self.seen_new.add(c['id'])
+        o = c['obj']
+        self.recent[ptr] = frame + RECENT_FRAMES
+        if o == OBJ['oWeb']:
+            self.webs[c['id']] = ptr
+        elif o in NODE_OBJS:
+            self.nodes[c['id']] = ptr
+        else:
+            self.skates.append(ptr)
+        self.new_events.append({'frame': frame, 'id': c['id'], 'obj': o, 'via': via})
 
     def poll_new_instances(self, frame):
         """New instances are appended at the tail of the room's active list: read (last, count) and walk
@@ -403,14 +472,7 @@ class Recorder:
                 break
             o = c['obj']
             if o in (OBJ['oWeb'],) + NODE_OBJS + SKATE_OBJS:
-                self.recent[ptr] = frame + RECENT_FRAMES
-                if o == OBJ['oWeb']:
-                    self.webs[c['id']] = ptr
-                elif o in NODE_OBJS:
-                    self.nodes[c['id']] = ptr
-                else:
-                    self.skates.append(ptr)
-                self.new_events.append({'frame': frame, 'id': c['id'], 'obj': o})
+                self.note_new(ptr, c, frame, 'tail')
             ptr = self.g.m.u32(ptr + INST_PREV)
             steps += 1
         self.tail, self.count = last, count
@@ -443,6 +505,7 @@ class Recorder:
                 row['skateboards'].append({'id': c['id'], 'obj': c['obj'], 'xy': [c['x'], c['y']],
                                            'image_angle': c['image_angle'], 'body': g.body(c['phys'], self.scale)})
         self.poll_new_instances(frame)
+        self.poll_web_run(frame)
         row['shots'], row['nodes_recent'], row['new_instances'] = [], [], self.new_events
         self.new_events = []
         recent_webs = []
@@ -495,7 +558,10 @@ class Recorder:
             player, io, skates = None, None, []
             room = self.g.room_ptr()
             lst = self.g.m.raw(room + ROOM_FIRST_ACTIVE, 12) if room else None
+            last_web = None
             for p, c in self.g.walk():
+                if c['obj'] in WEB_LAYER_OBJS:
+                    last_web = (p, c)
                 if c['id'] in self.want_ids:
                     self.want_ids.discard(c['id'])
                     if c['obj'] in (OBJ['oWeb'],) + NODE_OBJS + SKATE_OBJS:
@@ -518,6 +584,8 @@ class Recorder:
                 if n % 32 == 0:
                     yield None
             self.webs, self.nodes = webs, nodes
+            if self.web_tail is None and last_web and self.g.core(last_web[0]):
+                self.locate_web_run(last_web)       # re-validated below on the next fast-lane poll
             # the player can appear without a room change (title screen and hub share room_Hub)
             if player and player != self.player:
                 self.player = player
