@@ -242,5 +242,45 @@ class OperaAndUIA(unittest.TestCase):
         self.assertEqual(sorted(c.geom[:3:2] for c in cols if c.kind == 'platform'), [(200.0, 250.0), (350.0, 400.0)])
 
 
+class VisualCheck(unittest.TestCase):
+    """Only edges the screen actually shows become surfaces."""
+    def img(self):
+        import numpy as np
+        im = np.full((100, 300, 4), 240, np.uint8)            # light page background
+        im[40:80, 50:150, :3] = 30                             # an image / filled button: dark block from y=40
+        im[40, 180:280, :3] = 120                              # bordered card on the same background: 1 px line
+        im[60:63, 200:260:4, :3] = 0                           # some text inside the card (not at the edge)
+        return im
+
+    def test_filled_block_edge_is_visible_and_trimmed(self):
+        from desktop import vision as V
+        self.assertEqual(V.edge_span(self.img(), 40, 160, 40), (10, 110, 0))   # reported wider than drawn: trimmed
+        self.assertEqual(V.edge_span(self.img(), 40, 160, 36), (10, 110, 4))   # reported 4 px too high: snapped
+
+    def test_bordered_card_edge_is_visible(self):
+        from desktop import vision as V
+        self.assertEqual(V.edge_span(self.img(), 180, 280, 40)[:2], (0, 100))
+
+    def test_text_line_without_edge_is_rejected(self):
+        from desktop import vision as V
+        self.assertIsNone(V.edge_span(self.img(), 180, 280, 60))            # top of a text line inside the card
+        self.assertIsNone(V.edge_span(self.img(), 10, 45, 20))              # plain background
+
+    def test_unverified_edges_wait_and_verified_ones_are_trimmed(self):
+        from desktop import vision as V
+        im = self.img()
+        chk = V.VisualCheck(lambda l, t, r, b: im[max(0, t):b, max(0, l):r])     # region of the fake screen
+        cols = [C.platform('a', 'uia:1', 40, 40, 160, 40), C.platform('b', 'uia:1', 10, 20, 45, 20)]
+        kept, cands = V.filter_colliders(cols, chk, 1.0)
+        self.assertEqual(kept, [])                               # nothing checked yet: not solid
+        self.assertEqual(len(cands), 2)
+        chk.set_candidates(cands)
+        chk._check_once()
+        self.assertEqual(V.filter_colliders(cols, chk, 1.0)[0], [])   # seen once: not confirmed yet
+        chk._check_once()
+        kept, _ = V.filter_colliders(cols, chk, 1.0)
+        self.assertEqual([(c.cid, c.geom) for c in kept], [('a', (50.0, 40.0, 150.0, 40.0))])
+
+
 if __name__ == '__main__':
     unittest.main()

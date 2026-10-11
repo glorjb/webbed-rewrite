@@ -29,6 +29,8 @@ from desktop import winenv as WE              # noqa: E402
 from desktop.spider import Spider, World, Input, LEGSPAN   # noqa: E402
 from desktop.browser_bridge import BrowserSource          # noqa: E402
 from desktop import uia_source as UIA                      # noqa: E402
+from desktop import vision as VIS                          # noqa: E402
+from desktop import screencap as CAP                       # noqa: E402
 
 user32 = ctypes.windll.user32
 user32.GetWindowLongW.restype = ctypes.c_long
@@ -147,6 +149,9 @@ class App:
         self.fps_frames, self.fps_t, self.fps = 0, time.perf_counter(), 0.0
         self.tops, self.viewports = [], []
         self.browser = BrowserSource(self.world, self.K)
+        self.vision = VIS.VisualCheck(CAP.grab_bgra)
+        self.vision_cands = {}
+        self.world.filter = self.visual_filter
         self.uia = UIA.UIASource()
         self.uia_sources = set()
         self.uia_tops = set()
@@ -166,6 +171,7 @@ class App:
         else:
             print('browser bridge NOT available (%s); outer windows only' % self.browser.server.error, flush=True)
         self.uia.start()
+        self.vision.start()
         self.refresh_windows()
         self.wtimer = QtCore.QTimer()
         self.wtimer.timeout.connect(self.refresh_windows)
@@ -192,6 +198,12 @@ class App:
         self.update_uia()
         self.rebuild_windows()
 
+    def visual_filter(self, source, cols):
+        """World hook: page / app edges count only where the screen shows an edge (desktop/vision.py)."""
+        kept, cands = VIS.filter_colliders(cols, self.vision, self.K)
+        self.vision_cands[source] = cands
+        return kept
+
     def update_uia(self):
         """UI Automation elements of application windows -> platforms + anchors (browser windows that are covered by
         the DOM bridge are skipped, their page is already a source)."""
@@ -210,6 +222,10 @@ class App:
                 tops_used.add(t['hwnd'])
         for src in self.uia_sources - live:
             self.world.clear_source(src)
+            self.vision_cands.pop(src, None)
+        for src in [s for s in self.vision_cands if s.startswith('browser:') and s not in self.browser.active]:
+            del self.vision_cands[src]
+        self.vision.set_candidates([c for cs in self.vision_cands.values() for c in cs])
         self.uia_sources, self.uia_tops = live, tops_used
 
     def rebuild_windows(self):
@@ -238,7 +254,10 @@ class App:
             self.debug_boxes = not self.debug_boxes
             print('debug view', 'ON' if self.debug_boxes else 'OFF', '- browser tabs:', self.browser.status,
                   '- UI Automation:', 'unavailable (%s)' % self.uia.error if self.uia.error else
-                  {h: len(r['els']) for h, r in self.uia.snapshot().items()}, flush=True)
+                  {h: len(r['els']) for h, r in self.uia.snapshot().items()},
+                  '- visual check: %d verdicts, %d kept, last pass %.0f ms%s' % (
+                      len(self.vision.verdicts), sum(1 for v in self.vision.verdicts.values() if v[0]),
+                      self.vision.last_ms, (' ERROR ' + self.vision.error) if self.vision.error else ''), flush=True)
             self.update_all()
         elif what == 'summon':
             c = self.cursor_game()

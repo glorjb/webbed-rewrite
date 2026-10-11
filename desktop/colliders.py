@@ -72,11 +72,14 @@ class World:
         self.sources = {}              # source -> {cid: Collider}
         self.moved = {}                # (source, cid) -> (dx, dy) since the previous update of that source
         self.stamp = {}                # source -> time of the last update
+        self.filter = None             # optional filter(source, colliders) -> colliders (visual check)
         if boxes:
             self.set_boxes(boxes)
 
     # -------------------------------------------------------------- updates
     def set_source(self, source, colliders, now=None):
+        if self.filter is not None and source != 'windows':
+            colliders = self.filter(source, colliders)
         now = time.perf_counter() if now is None else now
         old = self.sources.get(source, {})
         dt = max(1e-3, now - self.stamp.get(source, now - 1.0))
