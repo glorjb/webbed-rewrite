@@ -3,23 +3,30 @@
 Target: Steam build **7679547**: `webbed.exe` SHA-256 `c63cecb6…16dde`, `data.win` SHA-256 `6caf485d…5398c`.
 All addresses are valid **only** for this build.
 
-**Status (2026-10-11, updated): P1 in progress; P2 not started.** The core physics, web mechanics, VFX tables,
-sound mappings and frame order are recovered from the binary with evidence.
-**Validated against the running original** (one M3 capture, see "First physics validation"): free flight
-with the scripted quadratic air drag, ground-jump velocity, and head-bump restitution. **Everything else is
-still unvalidated**: walking (M2), the web shot and grapple (W1/W2), and permanent webs (W3/W5) have no
-captures yet. An automated, state-aware recorder now exists for them (section 11). It has been tested only
-against a mock game; **live validation on Windows is pending.**
+**Status (2026-10-11, updated after the first live W1 runs): P1 in progress; P2 not started.** The core physics,
+web mechanics, VFX tables, sound mappings and frame order are recovered from the binary with evidence.
+**Validated against the running original:** free flight with the scripted quadratic air drag, ground-jump
+velocity and head-bump restitution (M3); the level-ground walking force law (M2); the grapple shot's launch and
+flight, attach, release and the free fall after release (W1). **Still unvalidated:** the grapple pull at
+d < ~70 px and the hang, swinging (W2), permanent webs (W3/W5), pulling objects (W4), slopes.
+The W1 recordings so far are in `captures_failed` (runner/gate failures, see section 11); their untorn frame
+pairs are valid measurements, but no W1 capture has passed the 5 % torn gate yet.
 Nothing in this document is claimed to be behaviourally faithful until the corresponding capture tests pass.
 
-### Validation status (updated after the first passing live walk, M2_walk_dir_20261011-055812)
+### Validation status (2026-10-11: M2_walk_dir_20261011-061708, W1_attach_hang_20261011-0640xx/0645xx)
 | Category | Status | Evidence |
 |---|---|---|
-| **Capture accuracy** | **Verified**, for M3 and M2_walk_dir | M2_walk_dir: 428 rows, 60 Hz, 100 % coverage, 0 skipped, 9 torn; one player instance (id 103464) throughout; body position equals instance x/y, and position changes follow the recorded velocity (`analyze_walk.py` sampling check) |
-| **Code-derived movement parameters** | **Read from the binary** (High; values not behaviour) | walkforce 5 (force `walkforce·2` = 10 N along `ground.image_angle`), max_walkspd 3.5 px/step, speed target `3.5·hm·(cos a, sin a)` with `a = rclamp(ground_angle, −45, 45)` (`sim/webbed_model.walk_target_velocity`), force-only velocity change 0.5413 px/step per step (`walk_force_dv_per_step`). Gate of the force and the clinging condition: Medium / unknown |
-| **Free flight and jumps** | **Validated** (M3) | quadratic air drag 0.005 (367 pairs, RMS 0.000005 px/s), jump velocity (8/8), head-bump restitution 0.15 (8/8). Tolerances unchanged |
-| **Flat-ground walking** | **Not yet validated** | M2_walk_dir had no level segment: 90 grounded frames at ground angles −27.5°…+2.8°; `analyze_walk.py` found no phase with ≥ 20 level frames. `test_walk_plateau_speed` now compares level frames only (|angle| ≤ 5°, ≥ 60 frames; target 3.5 ± 0.25 unchanged) and is INCONCLUSIVE for that capture |
-| **Slope / contact physics** | **Unvalidated** | The observed horizontal speed of 3.08 px/step (peak 3.23) at about −27.5° is close to the target's horizontal share 3.5·cos 27.5° = 3.10, which is *consistent with* a speed target along the surface; it is not a validation. Predicting a slope trajectory frame by frame needs the force gate, the clinging condition and Box2D contact friction/normal forces, none of which are recovered. `analyze_walk.py` compares the code target vector frame by frame and labels slopes INCONCLUSIVE |
+| **Capture accuracy** | **Verified**, for M3, M2_walk_dir and W1 | M2/M3 as before. W1: 60 Hz, 100 % coverage, 0 skipped; torn 3 % (064034) and 13-15 % (064513/-525, room_Hub ~1800 instances): rejected by the unchanged 5 % gate. Probe since reads neighbouring RValues as one block: same values (118/118 frames), torn 2.3 % -> 0 % standalone |
+| **Code-derived movement parameters** | **Read from the binary** (High; values not behaviour) | walkforce 5, max_walkspd 3.5 px/step, max_slipspd 2, speed target `3.5·hm·(cos a, sin a)`, `a = rclamp(ground_angle, −45, 45)`. The `walkforce·2` = 10 N force is gated by `ground.ground_factor != 0 \|\| ground.grinding` (L1027-L1036): not ordinary ground |
+| **Free flight and jumps** | **Validated** (M3; W1) | quadratic air drag 0.005 (367 pairs, RMS 0.000005 px/s), jump velocity (8/8), head-bump restitution 0.15 (8/8). W1 free fall after release: 52 untorn pairs, max residual 8e-6 px/s. Tolerances unchanged |
+| **Level-ground walking** | **Validated** (force law; mechanism partly inferred) | 70 untorn level frame pairs (both M2 captures): `F_x = 7.992 − 2.502·v` N (v px/step), RMS 0.065 N. Model `F_x = 2.5·(3.5·hm − v) − μ·m·g·sign v`, μ = √(1·0.2) (player fixture 1, oGround/oWood 0.2 from data.win; Box2D mixing): intercept 7.985 N, terminal speed **3.194 px/step** (measured plateau 3.20). Gain 2.5 = walkforce/2: measured, and the literal of the y-axis controller at L1013 (x-axis lines L1010-L1022 not decoded: Medium). Kinetic friction as the mechanism: inferred. `test_walk_plateau_speed` (3.194 ± 0.25, tolerance unchanged, now rejects 3.5) and `test_walk_level_force_law` (RMS < 0.1 N) pass |
+| **Slope / contact physics** | **Unvalidated** | slope frames are not covered by the level law (normal force, clinging and the slope controller are not recovered) |
+| **Grapple shot launch and flight** | **Validated** (W1, 4 launches) | origin = (sx, sy) exactly; (gh, gv) = lengthdir(35, point_direction(sx, sy, crosshair_tx, crosshair_ty)) to float32 precision (L200-L205); per-frame displacement = (gh, gv), \|v\| = 35.000 px/frame. Launch 2 frames after the LMB press (oIO ack latency) |
+| **Grapple attach** | **Validated** (W1, 4 attaches on oWoodSlope_1_2) | on the hit frame: gh = gv = 0, (gx, gy) = hit point, `attached` = `pull_target` = the solid's id, **`retract` = 1 at once** (L445), `slack` 0.75 → 0.6 then ×~0.8 per frame. 3 frames from launch at ~100 px |
+| **Shot node lifetime** | **Validated** (W1) | oWebshotNode (obj 106) is created on the press (L219) and lives while grapple is held, also after attaching; destroyed one frame after release (L213-L215). It sits in the middle of the active instance list (index 1673 of 1798), not at the tail |
+| **Grapple pull, far regime** | **Validated** (11 frame pairs, d 70-87 px, w < 0.01) | implied P median 4.99, max 5.000 = `pull_power`; perpendicular residual RMS 0.0005 N. The scripted air drag also acts while grappling (with drag P reaches 5.000; without 4.981) |
+| **Grapple pull, d < ~70 px; hanging** | **Unresolved** | implied P drifts (w 0.01-0.25: 4.71; 0.25-0.5: 3.88) and the perpendicular residual grows (to ~4.8 N at w > 0.75): the recovered near term or d (bounding-box distance) is not right yet. At d <= 16 the residual force is quantised in 0.5 N steps (unexplained). The spider reels to ~15 px below the anchor and sways ±20 px |
+| **Release** | **Validated** (W1, button-up) | on the release frame grapple = 0, attached = −4, retract = 0; webshot_node = −4 one frame later; free fall follows the validated drag model |
 
 ### Confidence levels
 - **Verified:** read from the binary and confirmed by an independent path, either a second artefact
@@ -571,3 +578,19 @@ retract key is confirmed; W3 (permanent webs) → `W5_weave_line`, `W5_weave_sna
   low-level hooks: the runner's input is tagged (`dwExtraInfo`), and only physical input (or another program's
   keys and clicks) counts. Detection is armed only while the runner owns the game. F12/Pause, focus loss and the
   watchdog are unchanged.
+- **Fifth live run (2026-10-11): W1 grapple.** Three runner/probe defects found and fixed, each with a regression
+  test. No input is ever sent while the aim cannot be verified.
+  - `aim_failed: player.aimx is not readable now` (runs 061824/061843/061906). `-AimScan` reads every variable of
+    the instance (`all_vars`), but scenarios read the per-frame rows, whose player list lacked `aimx/aimy`; the
+    mock wrote every variable into its rows, so offline tests could not see it. Fix: `probe_vars.py` (shared
+    fast-lane lists, `aimx/aimy` added); the runner registers the aim profile's pair with the fast lane on load
+    and after `-AimScan` (`require_vars`); mock rows carry only fast-lane variables, like the live probe.
+  - `timeout: web shot still flying` (064034/064038). The shot attached after 3 frames, but `webshot_node`
+    stays set while grapple is held. "In flight" is now: node exists, not attached, (gh, gv) != 0.
+  - Shot body never captured (`shot_missing`). The probe's tail tracking (new instances appended at the list
+    tail) never saw a single new instance in any capture; the shot node sat at index 1673 of 1798. The slow lane
+    now finds a referenced-but-missing node by id and records where it sat (`located`). Detecting new webs for
+    W3 (`new_webs`) still relies on tail tracking and must be revisited before W3.
+  - `capture_invalid: 14.5 % / 13.2 % torn` (064513/064525, complete scenarios: shot, attach, hang 8 s, release,
+    land). Reads now batch neighbouring RValues; the 5 % gate is unchanged.
+  - The run after these fixes was stopped by takeover detection (7 px physical mouse movement), as designed.
