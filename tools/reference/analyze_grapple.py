@@ -40,15 +40,15 @@ H = 1.0 / m.ROOM_SPEED
 G_MPS2 = m.GRAVITY_MPS2[1]
 
 
-def eligible(a, b):
+def eligible(a, b, allow_retract=False):
     for r in (a, b):
         p = r.get('player') or {}
         v = p.get('vars') or {}
         io = r.get('io') or {}
         if not p.get('body') or S.support(r) or not S.grapple_engaged(r):
             return False
-        if io.get('hm') or io.get('retract') or v.get('retract') or v.get('in_water') or v.get('parachute') \
-                or v.get('riding_skateboard') or v.get('locked'):
+        if io.get('hm') or (not allow_retract and (io.get('retract') or v.get('retract'))) or v.get('in_water') \
+                or v.get('parachute') or v.get('riding_skateboard') or v.get('locked'):
             return False
         if v.get('gx') is None or v.get('gy') is None:
             return False
@@ -92,12 +92,12 @@ def implied(a, b, bbox_offset=0.0, drag=True):
     return out
 
 
-def pairs_from_sessions(prefix):
+def pairs_from_sessions(prefix, allow_retract=False, include_unusable=False):
     for s in cap.discover(prefix):
-        if not s.usable:
+        if not s.usable and not include_unusable:
             continue
-        for a, b in cap.consecutive(s.frames):
-            if eligible(a, b):
+        for a, b in cap.consecutive(s.frames):        # untorn, adjacent frames only
+            if eligible(a, b, allow_retract):
                 yield s.name, a, b
 
 
@@ -112,6 +112,17 @@ def summarise(rows):
     out['P'] = {'mean': statistics.fmean(P), 'median': statistics.median(P), 'stdev': statistics.pstdev(P),
                 'min': min(P), 'max': max(P)}
     out['perp_rms'] = math.sqrt(sum(x * x for x in perp) / len(perp))
+    # P is only well conditioned where the far term dominates: far = (F - w*near) / (1 - w)
+    bands = {}
+    for lo, hi in ((0.0, 0.01), (0.01, 0.25), (0.25, 0.5), (0.5, 0.75), (0.75, 0.98)):
+        sel = [r for r in pull if lo <= r['w'] < hi]
+        if sel:
+            bands['w %.2f-%.2f' % (lo, hi)] = {
+                'n': len(sel), 'P_median': statistics.median(r['P'] for r in sel),
+                'P_min': min(r['P'] for r in sel), 'P_max': max(r['P'] for r in sel),
+                'perp_rms': math.sqrt(sum(r['perp'] ** 2 for r in sel) / len(sel)),
+                'd_range': [min(r['d'] for r in sel), max(r['d'] for r in sel)]}
+    out['P_by_w'] = bands
     # linear dependence of P on d and on speed (least squares, one regressor each)
     for key in ('d', 'speed_px_step'):
         xs = [r[key] for r in pull]
@@ -132,9 +143,15 @@ def main():
     ap.add_argument('prefix', nargs='?', default='W')
     ap.add_argument('--bbox-offset', type=float, default=0.0)
     ap.add_argument('--json')
+    ap.add_argument('--allow-retract', action='store_true',
+                    help='keep frames with retract set: attaching to a solid sets retract = 1 at once (L445; live W1 '
+                         '2026-10-11), so a grapple on a solid is never without it')
+    ap.add_argument('--include-unusable', action='store_true',
+                    help='also read sessions rejected by the torn-row gate (only untorn frame pairs are used)')
     a = ap.parse_args()
     report = {'capture_root': cap.CAPTURE_ROOT, 'prefix': a.prefix, 'bbox_offset': a.bbox_offset}
-    pairs = list(pairs_from_sessions(a.prefix))
+    pairs = list(pairs_from_sessions(a.prefix, a.allow_retract, a.include_unusable))
+    report.update(allow_retract=a.allow_retract, include_unusable=a.include_unusable)
     if not pairs:
         print('no eligible grapple frames in usable %s* captures under %s' % (a.prefix, cap.CAPTURE_ROOT))
         return 1

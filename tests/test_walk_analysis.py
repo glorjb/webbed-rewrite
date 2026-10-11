@@ -55,10 +55,11 @@ class CodeTargetComparison(unittest.TestCase):
         self.assertEqual(c['deceleration']['frames_to_below_0.05'], 9)
 
     def test_level_walk_gets_a_cap_verdict(self):
-        c = AW.model_comparison(make_walk(0.0), AW.phases(make_walk(0.0)))[0]
-        self.assertEqual(c['level_cap']['verdict'], 'PASS')
-        rows = make_walk(1.0, plateau=3.08)
-        self.assertEqual(AW.model_comparison(rows, AW.phases(rows))[0]['level_cap']['verdict'], 'FAIL')
+        rows = make_walk(0.0, plateau=3.2)                       # measured level terminal speed 3.194
+        self.assertEqual(AW.model_comparison(rows, AW.phases(rows))[0]['level_cap']['verdict'], 'PASS')
+        for bad in (2.9, 3.5):                                     # too slow; the old max_walkspd hypothesis
+            rows = make_walk(1.0, plateau=bad)
+            self.assertEqual(AW.model_comparison(rows, AW.phases(rows))[0]['level_cap']['verdict'], 'FAIL')
 
     def test_rejection_reasons(self):
         rows = make_walk(-10.0)
@@ -72,7 +73,8 @@ class CodeTargetComparison(unittest.TestCase):
 
 
 class PlateauTestApplicability(unittest.TestCase):
-    """test_walk_plateau_speed compares only level-ground frames; target 3.5 and tolerance 0.25 unchanged."""
+    """test_walk_plateau_speed compares only level-ground frames; tolerance 0.25 unchanged. Expected value: the level
+    terminal speed 3.194 px/step (max_walkspd 3.5 minus friction / walk gain; evidence M2_walk_dir_20261011-061708)."""
     def run_plateau(self, rows):
         tmp = tempfile.mkdtemp(prefix='dp_walk_test_')
         d = os.path.join(tmp, 'M2_walk_dir_20990101-000000')
@@ -96,10 +98,12 @@ class PlateauTestApplicability(unittest.TestCase):
         self.assertEqual(len(res.skipped), 1)
         self.assertIn('INCONCLUSIVE', res.skipped[0][1])
 
-    def test_level_capture_still_fails_when_too_slow(self):
-        res = self.run_plateau(make_walk(0.0, plateau=3.08))
+    def test_level_capture_still_fails_when_too_slow_or_too_fast(self):
+        res = self.run_plateau(make_walk(0.0, plateau=2.9))
         self.assertEqual(len(res.failures), 1)
-        res = self.run_plateau(make_walk(0.0, plateau=3.5))
+        res = self.run_plateau(make_walk(0.0, plateau=3.5))       # the old max_walkspd hypothesis is now rejected
+        self.assertEqual(len(res.failures), 1)
+        res = self.run_plateau(make_walk(0.0, plateau=3.2))
         self.assertTrue(res.wasSuccessful() and not res.skipped)
 
 

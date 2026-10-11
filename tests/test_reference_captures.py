@@ -145,8 +145,39 @@ class PlayerMotion(unittest.TestCase):
                           'ground_angle are not comparable to a horizontal cap (see analyze_walk.py)'
                           % (len(speeds), sloped, no_angle))
         plateau = sorted(speeds)[int(0.9 * len(speeds))]
-        self.assertAlmostEqual(plateau, m.MAX_WALKSPD, delta=0.25,
-                               msg='recovered cap target is max_walkspd=3.5 px/step (hypothesis)')
+        # 2026-10-11: with M2_walk_dir_20261011-061708 this test became conclusive and the plateau (3.20) is NOT
+        # max_walkspd: the speed controller 2.5 * (3.5 - v) N balances Box2D kinetic friction (mu = sqrt(1 * 0.2))
+        # at 3.194 px/step (test_walk_level_force_law; P1 section 5). Tolerance unchanged.
+        self.assertAlmostEqual(plateau, m.walk_level_terminal_speed(), delta=0.25,
+                               msg='terminal speed on level oGround = max_walkspd - mu*m*g/walk_gain = 3.194 px/step')
+
+    def test_walk_level_force_law(self):
+        """M2: per frame on LEVEL ordinary ground (|ground_angle| <= 5 deg, |vy| < 3 px/s, hm held), the horizontal
+        force F = m * dv/h - F_drag must equal walk_level_force_n(v, hm). Untorn adjacent frames only."""
+        mass = m.player_mass_kg()
+        res = []
+        for s in need('M2'):
+            for a, b in cap.consecutive(s.frames):
+                ok = True
+                for fr in (a, b):
+                    ga = (fr['player'].get('vars') or {}).get('ground_angle')
+                    if (cap.support(fr) != 'ground' or abs((fr.get('io') or {}).get('hm') or 0) != 1
+                            or not isinstance(ga, (int, float)) or abs(((ga + 180.0) % 360.0) - 180.0) > self.LEVEL_DEG
+                            or abs(fr['player']['body']['vel_pxps'][1]) >= 3):
+                        ok = False
+                if not ok or a['io']['hm'] != b['io']['hm']:
+                    continue
+                hm = a['io']['hm']
+                va, vb = a['player']['body']['vel_pxps'], b['player']['body']['vel_pxps']
+                ax, _ = m.player_air_drag_accel_pxps2(va[0], va[1])
+                f = mass * ((vb[0] - va[0]) * m.ROOM_SPEED - ax) * m.M_PER_PX
+                res.append(f - m.walk_level_force_n(va[0] / m.ROOM_SPEED, hm))
+        if len(res) < 40:
+            self.skipTest('INCONCLUSIVE: %d level-ground walking frame pairs (need >= 40)' % len(res))
+        rms = math.sqrt(sum(r * r for r in res) / len(res))
+        mean = sum(res) / len(res)
+        self.assertLess(abs(mean), 0.05, 'mean force residual %.4f N over %d pairs' % (mean, len(res)))
+        self.assertLess(rms, 0.1, 'rms force residual %.4f N over %d pairs' % (rms, len(res)))
 
     def test_jump_from_rest(self):
         """M3: jump frame = io.jmp fires while supported on the previous frame (the game's `ground`

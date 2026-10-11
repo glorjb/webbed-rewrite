@@ -310,3 +310,36 @@ def walk_force_dv_per_step(hm=1):
     the player's mass. Excludes gravity, clinging, friction and the unknown gate: an upper bound for flat ground."""
     a_mps2 = abs(hm) * WALKFORCE * 2 / player_mass_kg()
     return a_mps2 / M_PER_PX / ROOM_SPEED / ROOM_SPEED
+
+
+# Level-ground walking on ordinary ground (2026-10-11, M2_walk_dir_20261011-055812 + -061708, 70 untorn level frames):
+#   the walkforce*2 force above is gated by `ground.ground_factor != 0 || ground.grinding` (L1027-L1036), so it does
+#   not act on ordinary ground (oWood). The measured horizontal force (air drag removed) is
+#       F_x = 7.992 - 2.502 * v   N   (v in px/step along hm; rms residual 0.065 N)
+#   which is reproduced by
+#       F_x = WALK_GAIN * (max_walkspd * hm - v) - mu * m * g * sign(v),   mu = sqrt(f_player * f_ground)
+#   WALK_GAIN 2.5 N per px/step: MEASURED (slope -2.502); equals walkforce / 2 and the literal 2.5 visible in the
+#   y-axis controller at L1013 (x-axis lines L1010-L1022 not decoded: MEDIUM).
+#   Friction: player fixture 1 (Create L29 / L1586 while landed), oGround / oWood fixture 0.2 (data.win object
+#   physics), Box2D mixing sqrt(f1 * f2) -> mu = 0.4472, mu*m*g = 0.765 N: Box2D kinetic friction of the non-rotating
+#   circle (INFERRED mechanism; predicted intercept 7.985 N vs 7.992 measured).
+WALK_GAIN = 2.5
+GROUND_FRICTION = 0.2                 # oGround and children (oWood, slopes), oSolid, oGrating: data.win fixture friction
+
+
+def box2d_mixed_friction(f1=PLAYER_FRICTION, f2=GROUND_FRICTION):
+    return math.sqrt(f1 * f2)
+
+
+def walk_level_force_n(v_px_step, hm, ground_friction=GROUND_FRICTION):
+    """Horizontal force (N) on the player walking on level ordinary ground, excluding air drag (see above)."""
+    fric = box2d_mixed_friction(PLAYER_FRICTION, ground_friction) * player_mass_kg() * GRAVITY_MPS2[1]
+    sgn = (v_px_step > 0) - (v_px_step < 0)
+    return WALK_GAIN * (MAX_WALKSPD * hm - v_px_step) - fric * sgn
+
+
+def walk_level_terminal_speed(ground_friction=GROUND_FRICTION):
+    """Speed (px/step) where the controller force equals kinetic friction: 3.194 px/step on oGround (air drag
+    lowers it by ~0.001)."""
+    fric = box2d_mixed_friction(PLAYER_FRICTION, ground_friction) * player_mass_kg() * GRAVITY_MPS2[1]
+    return MAX_WALKSPD - fric / WALK_GAIN

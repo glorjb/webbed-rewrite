@@ -427,9 +427,14 @@ class MockGame:
                     self.vx -= vr * nx
                     self.vy -= vr * ny
         elif self._grounded():
-            target = io['hm'] * wm.MAX_WALKSPD * wm.ROOM_SPEED
-            acc = 900.0 * H
-            self.vx += max(-acc, min(acc, target - self.vx))
+            # level-ground law measured in M2 (webbed_model.walk_level_force_n): controller minus kinetic friction
+            v = self.vx / wm.ROOM_SPEED
+            f = wm.walk_level_force_n(v, io['hm'])
+            dv = f / wm.player_mass_kg() / wm.M_PER_PX * H              # px/s
+            if io['hm'] == 0 and abs(dv) >= abs(self.vx):
+                self.vx = 0.0                                            # friction stops it, no reversal
+            else:
+                self.vx += dv
             self.vy = 0.0
             if io['jmp']:
                 self.vy = -wm.JUMP_POWER * wm.ROOM_SPEED

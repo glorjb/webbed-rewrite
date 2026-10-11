@@ -180,8 +180,9 @@ def level_walk(frames, phs):
         after = [r for r in frames[ph['end'] + 1:ph['end'] + 121] if _b(r)]
         stop = next((i for i, r in enumerate(after) if abs(r['player']['body']['vel_pxps'][0]) / m.ROOM_SPEED < 0.05), None)
         out.append({'direction': 'right' if ph['dir'] > 0 else 'left', 'level_frames': len(lv),
-                    'plateau_px_step': round(plateau, 4), 'max_walkspd_hypothesis': m.MAX_WALKSPD,
-                    'diff': round(plateau - m.MAX_WALKSPD, 4), 'frames_to_90pct': t90,
+                    'plateau_px_step': round(plateau, 4), 'max_walkspd': m.MAX_WALKSPD,
+                    'level_terminal_speed': round(m.walk_level_terminal_speed(), 4),
+                    'diff': round(plateau - m.walk_level_terminal_speed(), 4), 'frames_to_90pct': t90,
                     'frames_to_stop_after_release': stop})
     return out
 
@@ -258,11 +259,12 @@ def model_comparison(frames, phs):
                'valid_frames': len(valid)}
         if len(level) >= 60:
             h = sorted(abs(x['vx']) for x in level)[int(0.9 * len(level))]
-            verdict = 'PASS' if abs(h - m.MAX_WALKSPD) <= 0.25 else 'FAIL'
+            verdict = 'PASS' if abs(h - m.walk_level_terminal_speed()) <= 0.25 else 'FAIL'
         else:
             h, verdict = None, 'INCONCLUSIVE'
         res['level_cap'] = {'valid_level_frames': len(level), 'p90_abs_vx': None if h is None else round(h, 4),
-                            'median_abs_vx': med([abs(x['vx']) for x in level]), 'target': m.MAX_WALKSPD,
+                            'median_abs_vx': med([abs(x['vx']) for x in level]),
+                            'target': round(m.walk_level_terminal_speed(), 4),
                             'tolerance': 0.25, 'verdict': verdict,
                             'reason': None if verdict != 'INCONCLUSIVE' else
                             '%d valid level frames (|angle| <= %.0f deg), need >= 60' % (len(level), LEVEL_DEG)}

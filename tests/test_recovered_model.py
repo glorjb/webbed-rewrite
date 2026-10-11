@@ -124,6 +124,15 @@ class Walking(unittest.TestCase):
         self.assertAlmostEqual(m.walk_force_dv_per_step(), 10 / (0.5 * math.pi * 0.33 ** 2) / 0.03 / 3600, places=9)
         self.assertAlmostEqual(m.walk_force_dv_per_step(), 0.54131, places=4)
 
+    def test_level_ground_terminal_speed(self):
+        # mu = sqrt(1 * 0.2); m*g = 0.5*pi*0.33^2*10 = 1.71059 N; mu*m*g = 0.76500 N; v = 3.5 - 0.765/2.5 = 3.19400
+        fric = math.sqrt(0.2) * 0.5 * math.pi * 0.33 ** 2 * 10
+        self.assertAlmostEqual(fric, 0.765000, places=5)
+        self.assertAlmostEqual(m.walk_level_terminal_speed(), 3.5 - fric / 2.5, places=9)
+        self.assertAlmostEqual(m.walk_level_force_n(m.walk_level_terminal_speed(), 1), 0.0, places=9)
+        self.assertAlmostEqual(m.walk_level_force_n(0.0, 1), 8.75, places=9)        # at rest: no kinetic friction
+        self.assertAlmostEqual(m.walk_level_force_n(-2.0, -1), 2.5 * (-3.5 + 2.0) + fric, places=9)
+
 
 if __name__ == '__main__':
     unittest.main()

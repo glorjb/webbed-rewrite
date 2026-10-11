@@ -606,7 +606,7 @@ class MockRun(unittest.TestCase):
         self.assertEqual([p['class'] for p in b['phases']], ['moved', 'moved'])
         self.assertTrue(b['level_walk'])
         for lw in b['level_walk']:
-            self.assertAlmostEqual(lw['plateau_px_step'], 3.5, places=3)
+            self.assertAlmostEqual(lw['plateau_px_step'], 3.194, places=2)    # mock walks with the measured law
         c = AW.analyze(fell)
         self.assertGreater(c['free_flight']['pairs'], 5)                # mock free flight uses the model: ~0 residual
         self.assertLess(c['free_flight']['max_abs_residual_pxps'], 1e-6)
