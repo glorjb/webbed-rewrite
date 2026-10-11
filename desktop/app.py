@@ -6,9 +6,9 @@ One transparent, frameless, always-on-top, CLICK-THROUGH overlay per monitor. Th
 areas and on application windows (their top edges are floors, their sides walls); windows it stands on carry it.
 
 Global hotkeys (RegisterHotKey; they never reach other programs):
-    Ctrl+Alt+C   control mode on/off. In control mode the overlay takes the KEYBOARD only (the mouse still clicks
-                 through to your windows): A/D or arrows walk, Space/W/Up jump, hold E, F or Shift to shoot a web
-                 at the mouse cursor, Esc leaves control mode. Clicking any other window also leaves it.
+    Ctrl+Alt+C   control mode on/off. In control mode the overlays take keyboard and mouse on every monitor:
+                 A/D or arrows walk, Space/W/Up jump, hold the left/right mouse button (or E, F, Shift) to shoot a
+                 web at the cursor; Esc or Ctrl+Alt+C leaves control mode and clicks reach your windows again.
     Ctrl+Alt+S   summon: drop the spider at the mouse cursor
     Ctrl+Alt+Q   quit
 """
@@ -87,6 +87,14 @@ class Overlay(QtWidgets.QWidget):
             pass
         return super().nativeEvent(event_type, message)
 
+    def mousePressEvent(self, e):
+        if e.button() in (K.LeftButton, K.RightButton):
+            self.appctl.mouse_web = True
+
+    def mouseReleaseEvent(self, e):
+        if e.button() in (K.LeftButton, K.RightButton):
+            self.appctl.mouse_web = False
+
     def keyPressEvent(self, e):
         self.appctl.key(e, True)
 
@@ -96,7 +104,8 @@ class Overlay(QtWidgets.QWidget):
     def paintEvent(self, e):
         p = QtGui.QPainter(self)
         p.setCompositionMode(QtGui.QPainter.CompositionMode_Source)
-        p.fillRect(e.rect(), QtGui.QColor(0, 0, 0, 0))
+        # control mode: a fill of alpha 1 (invisible) makes the whole monitor receive mouse clicks
+        p.fillRect(e.rect(), QtGui.QColor(0, 0, 0, 1 if self.appctl.controls else 0))
         p.setCompositionMode(QtGui.QPainter.CompositionMode_SourceOver)
         p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform, False)
         d = self.dpr()
@@ -125,6 +134,7 @@ class App:
         self.world = World(works)
         self.spider = Spider(self.world)
         self.controls = False
+        self.mouse_web = False
         self.held = set()
         self.jump_latch = False
         self.last_t = time.perf_counter()
@@ -180,20 +190,23 @@ class App:
             self.update_all()
 
     def set_controls(self, on):
-        o = self.primary
+        """Control mode is the deliberate interaction mode: the overlays take keyboard AND mouse (click = web) on
+        every monitor until Ctrl+Alt+C / Esc. Off: fully click-through."""
+        self.controls = on
+        for o in self.overlays:
+            o.set_click_through(not on, activatable=on)
         if on:
-            o.set_click_through(True, activatable=True)      # mouse still clicks through; keyboard comes here
+            o = self.primary
             ok = bool(user32.SetForegroundWindow(int(o.winId())))
             o.activateWindow()
             o.setFocus()
-            if not ok and WE.foreground() != int(o.winId()):
-                print('control mode: Windows refused keyboard focus; try the hotkey again', flush=True)
+            if not ok and WE.foreground() not in self.overlay_hwnds():
+                print('control mode: Windows refused keyboard focus; click anywhere to give it focus', flush=True)
         else:
-            o.set_click_through(True, activatable=False)
             self.held.clear()
-        self.controls = on
+            self.mouse_web = False
         self.update_all()
-        print('control mode', 'ON (keyboard only; mouse clicks still go to your windows)' if on else 'OFF',
+        print('control mode', 'ON (keyboard + mouse: click/hold = web, Ctrl+Alt+C or Esc to leave)' if on else 'OFF',
               '- spider at (%.0f, %.0f) game px, %s' % (self.spider.x, self.spider.y, self.spider.state()), flush=True)
 
     def key(self, e, down):
@@ -206,6 +219,9 @@ class App:
         if a:
             (self.held.add if down else self.held.discard)(a)
 
+    def overlay_hwnds(self):
+        return {int(o.winId()) for o in self.overlays}
+
     def cursor_game(self):
         pt = wintypes.POINT()
         user32.GetCursorPos(ctypes.byref(pt))         # physical (per-monitor DPI aware process)
@@ -213,8 +229,8 @@ class App:
 
     # ------------------------------------------------------------------ loop
     def tick(self):
-        if self.controls and WE.foreground() != int(self.primary.winId()):
-            self.set_controls(False)                  # the user clicked another window
+        if self.controls and WE.foreground() not in self.overlay_hwnds():
+            self.set_controls(False)                  # another program took focus (Alt+Tab, Win key, ...)
         now = time.perf_counter()
         self.acc = min(self.acc + now - self.last_t, 0.1)
         self.last_t = now
@@ -225,7 +241,7 @@ class App:
             j = 'jump' in self.held
             inp.jump_pressed = j and not self.jump_latch
             self.jump_latch = j
-            inp.grapple = 'web' in self.held
+            inp.grapple = 'web' in self.held or self.mouse_web
         stepped = False
         while self.acc >= 1 / 60:
             self.spider.step(inp)
@@ -315,7 +331,7 @@ class App:
             p.setFont(f)
             rect = QtCore.QRectF((sp.x - 120) * S, (sp.y - LEGSPAN - 30) * S, 240 * S, 14 * S)
             p.fillRect(rect.adjusted(40 * S, 0, -40 * S, 0), QtGui.QColor(0, 0, 0, 120))
-            p.drawText(rect, K.AlignCenter, 'A/D walk  Space jump  E web  Esc done')
+            p.drawText(rect, K.AlignCenter, 'A/D walk  Space jump  click/hold web  Esc done')
 
 
 def main(argv=None):
