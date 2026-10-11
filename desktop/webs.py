@@ -32,6 +32,7 @@ PULL = m.WEB_PULL_POWER                                        # 1 N
 CONNECT_RADIUS = 45.0      # APPROX: connector strands reach strands this close to a new junction (game px)
 CONNECTORS = 2             # APPROX: at most this many connectors per junction
 MIN_STRAND = 4.0
+GRAPPLE_HOLD = 0.8         # DESKTOP: a grappled web node is pulled with at most 80 % of what its strands can hold
 PRETENSION = 0.97          # APPROX: rest length / spanned distance of a new strand (~0.6 N with the recovered stretch)
 MASS_SPIDER = m.player_mass_kg()
 
@@ -288,7 +289,11 @@ class Weaver:
         anchor = getattr(sp, 'anchor_end', None)
         if isinstance(anchor, Node) and sp.forces.get('grapple'):
             gx, gy = sp.forces['grapple']                    # the grapple pulls the web node toward the spider
-            anchor.fx_ext, anchor.fy_ext = -gx, -gy
+            k = sum(1 for st in self.strands if anchor in (st.a, st.b))
+            cap = GRAPPLE_HOLD * k * PULL                     # DESKTOP: the web bends and holds instead of tearing
+            f = math.hypot(gx, gy)
+            scale = min(1.0, cap / f) if f > 1e-9 else 0.0
+            anchor.fx_ext, anchor.fy_ext = -gx * scale, -gy * scale
         h = H / SUBSTEPS
         for _ in range(SUBSTEPS):
             for n in self.nodes:
