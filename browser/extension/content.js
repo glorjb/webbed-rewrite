@@ -88,6 +88,7 @@
       type: 'geom', seq: ++seq, visible,
       vw: window.innerWidth, vh: window.innerHeight, dpr: window.devicePixelRatio,
       sx: window.screenX, sy: window.screenY, ow: window.outerWidth, oh: window.outerHeight,
+      scx: window.scrollX, scy: window.scrollY,
       els: visible ? scan() : []
     };
     try { chrome.runtime.sendMessage(msg); } catch (e) { /* extension reloaded: stop quietly */ }

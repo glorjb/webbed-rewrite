@@ -84,11 +84,12 @@ class Spider:
         self.frame = 0
         self.shot = None            # dict(x, y, gh, gv, travelled)
         self.anchor = None          # (gx, gy)
-        self.anchor_ref = None      # (collider key, dx, dy from the collider's origin) when attached to a collider
+        self.anchor_end = None      # desktop.webs.End the grapple hangs on (follows windows, pages, scrolling)
         self.grapple_was = False
         self.shoot_anim = 0
         self.inside = set()         # boxes that contained the centre (ignored until left)
         self.drop = 0               # frames left of dropping through one-way platforms
+        self.land_speed = 0.0       # downward speed (px/s) of the last landing, for one frame (plucks webs)
         self.forces = {}            # last step's force components (N), for tests and the debug view
         self.legs = [Leg(s, k) for k in range(4) for s in (-1, 1)]
         self.walk_phase = 0.0
@@ -132,15 +133,12 @@ class Spider:
                 leg.foot[1] += dy
         elif self.grounded and isinstance(self.ground_id, tuple) and self.world.get(self.ground_id) is None:
             self.grounded, self.ground_id = False, None           # the element it stood on is gone: fall
-        if self.anchor_ref:
-            key, ox, oy = self.anchor_ref
-            c = self.world.get(key)
-            if c is None:                                         # window closed / element removed: let go
-                self.anchor = self.anchor_ref = None
+        if self.anchor_end is not None:
+            if not self.anchor_end.update(self.world):           # window closed / page gone: let go
+                self.anchor = self.anchor_end = None
                 self.shot = None
             else:
-                gx, gy = c.origin()
-                self.anchor = (gx + ox, gy + oy)
+                self.anchor = (self.anchor_end.x, self.anchor_end.y)
         self.world.moved = {}
 
     def compose_forces(self, inp):
@@ -197,6 +195,7 @@ class Spider:
             self.coyote = 0
         self.update_grapple(inp)
         self.weaver.step(self, inp, self.world)
+        self.cling_to_web()
         self.forces = self.compose_forces(inp)
         fx = sum(v[0] for v in self.forces.values())
         fy = sum(v[1] for v in self.forces.values())
@@ -208,8 +207,10 @@ class Spider:
         self.x += self.vx * H
         self.y += self.vy * H
         was_grounded = self.grounded
+        vy_before = self.vy
         self.grounded, self.ground_id = False, None
         self.collide(prev)
+        self.land_speed = max(0.0, vy_before) if self.grounded and not was_grounded else 0.0
         if self.drop > 0:
             self.drop -= 1
         if was_grounded and not self.grounded:
@@ -219,6 +220,19 @@ class Spider:
         if inp.hm:
             self.facing = 1 if inp.hm > 0 else -1
         self.animate()
+
+    def cling_to_web(self):
+        """Standing on a strand, the spider clings to it (web walking, gravity cancelled: L1192) while the strand
+        bends and bounces under it: follow its surface instead of losing contact (DESKTOP)."""
+        if not (self.grounded and isinstance(self.ground_id, tuple) and self.ground_id[0] == 'webs'):
+            return
+        webs = list(self.world.sources.get('webs', {}).values())
+        s = self.world.surface_below(self.x, self.y - R - 6, R + 24, webs)
+        if s is None:
+            return
+        self.y = s[0] - R
+        self.vy = 0.0                    # the strand carries the spider; jumping sets vy afterwards
+        self.ground_id = s[1]
 
     def contact(self, nx, ny, ident):
         """Resolve velocity against a contact normal (restitution VALIDATED, bounce threshold Box2D)."""
@@ -258,7 +272,7 @@ class Spider:
         self.grapple_was = inp.grapple
         if not inp.grapple:                         # release on button up (VALIDATED W1)
             self.shot = None
-            self.anchor = self.anchor_ref = None
+            self.anchor = self.anchor_end = None
             return
         if pressed and self.shot is None and self.anchor is None:
             sx, sy = self.spinneret()
@@ -273,10 +287,8 @@ class Spider:
             if hit:
                 hx, hy, key = hit
                 self.anchor = (hx, hy)              # attach; retract set: pull (VALIDATED W1)
-                c = self.world.get(key) if isinstance(key, tuple) else None
-                if c is not None:
-                    gx, gy = c.origin()
-                    self.anchor_ref = (key, hx - gx, hy - gy)
+                from desktop.webs import End
+                self.anchor_end = End(hx, hy, key, self.world)
                 s['x'], s['y'] = hx, hy
             else:
                 s['x'], s['y'] = nx, ny

@@ -137,7 +137,7 @@ class ColliderWorld(unittest.TestCase):
         i = Input()
         i.grapple, i.aim = True, (300, 0)
         settle(sp, i, 12)
-        self.assertEqual(sp.anchor_ref[0], ('test', 'a'))
+        self.assertEqual(sp.anchor_end.key, ('test', 'a'))
         w.set_source('test', [C.platform('a', 'test', 200, 180, 400, 180)])
         sp.step(i)
         self.assertAlmostEqual(sp.anchor[1], 180, places=6)
@@ -353,36 +353,69 @@ class VisualRects(unittest.TestCase):
 
 
 class Weaving(unittest.TestCase):
-    def weave(self, w, sp, aim, frames=20):
+    def weave(self, sp, a, b, frames=20):
+        """Press aiming at a, hold, release aiming at b (two-point weave, as in the game)."""
         i = Input()
-        i.weave, i.aim = True, aim
+        i.weave, i.aim = True, a
         settle(sp, i, frames)
-        i.weave = False
-        sp.step(i)
+        i.weave, i.aim = False, b
+        settle(sp, i, frames)
         return sp.weaver.webs
 
-    def test_weave_between_two_windows_and_follow_the_window(self):
-        w = world(boxes={1: (100, 300, 300, 500), 2: (500, 200, 700, 500)})
-        sp = Spider(w, x=200, y=280)
+    def test_weave_between_two_aimed_points_and_follow_the_window(self):
+        w = world(boxes={1: (100, 200, 300, 500), 2: (500, 200, 700, 500)})
+        sp = Spider(w, x=400, y=489)
         settle(sp, Input())
-        self.assertEqual(sp.ground_id, ('windows', 1))
-        webs = self.weave(w, sp, (500, 250))                      # at the side of window 2
+        webs = self.weave(sp, (300, 250), (500, 250))                 # side of window 1 -> side of window 2
         self.assertEqual(len(webs), 1)
         web = webs[0]
         self.assertEqual((web.a.key, web.b.key), (('windows', 1), ('windows', 2)))
+        self.assertAlmostEqual(web.a.x, 300.0, places=3)
         self.assertAlmostEqual(web.b.x, 500.0, places=3)
-        w.set_boxes({1: (100, 300, 300, 500), 2: (520, 190, 720, 490)})   # window 2 dragged
+        w.set_boxes({1: (100, 200, 300, 500), 2: (520, 190, 720, 490)})   # window 2 dragged
         sp.step(Input())
         self.assertAlmostEqual(web.b.x, 520.0, places=3)
-        w.set_boxes({1: (100, 300, 300, 500)})                            # window 2 closed: the strand snaps
+        w.set_boxes({1: (100, 200, 300, 500)})                            # window 2 closed: the strand snaps
         sp.step(Input())
         self.assertEqual(sp.weaver.webs, [])
 
-    def test_release_before_hit_makes_nothing(self):
+    def test_release_before_the_first_point_makes_nothing(self):
         w = world()
         sp = Spider(w, x=300, y=489)
         settle(sp, Input())
-        self.assertEqual(self.weave(w, sp, (300, -100000), frames=1), [])
+        self.assertEqual(self.weave(sp, (300, -100000), (300, -100000), frames=1), [])
+
+    def test_ends_on_a_page_survive_scrolling(self):
+        w = world()
+        w.set_source('uia:7', [C.platform('box.1', 'uia:7', 100, 300, 300, 300)])
+        w.frames['uia:7'] = (0.0, 0.0, 0.0, 0.0)
+        from desktop.webs import End
+        e = End(200, 300, ('uia:7', 'box.1'), w)
+        w.set_source('uia:7', [C.platform('box.9', 'uia:7', 100, 260, 300, 260)])   # re-rendered with a new key
+        w.frames['uia:7'] = (0.0, 0.0, 0.0, 40.0)                                   # page scrolled down 40 px
+        self.assertTrue(e.update(w))
+        self.assertAlmostEqual(e.y, 260.0)
+        w.clear_source('uia:7')                                                     # window gone: lets go
+        self.assertFalse(e.update(w))
+
+    def test_rope_dips_under_the_spider_and_springs_back(self):
+        w = world()
+        from desktop.webs import Web, End
+        sp = Spider(w, x=400, y=489)
+        web = Web(End(100, 300), End(700, 300))
+        sp.x = 40                                                        # first: the strand alone (light sag)
+        sp.weaver.webs.append(web)
+        settle(sp, Input(), 120)
+        rest_sag = web.p[len(web.p) // 2][1] - 300
+        sp.x, sp.y, sp.vx, sp.vy = 400, 280, 0, 0
+        settle(sp, Input(), 90)
+        self.assertEqual(sp.ground_id[0], 'webs')
+        loaded = web.p[len(web.p) // 2][1] - 300
+        self.assertGreater(loaded, rest_sag + 5)                         # the strand dips under the spider
+        self.assertGreater(web.current(), web.length)                    # and is stretched (tension)
+        sp.x, sp.y = 40, 400                                             # spider leaves: the strand springs back
+        settle(sp, Input(), 120)
+        self.assertLess(abs(web.p[len(web.p) // 2][1] - 300 - rest_sag), 3.0)
 
     def test_walk_along_a_strand(self):
         w = world()
@@ -391,15 +424,16 @@ class Weaving(unittest.TestCase):
         sp.weaver.webs.append(Web(End(100, 300), End(700, 300)))
         sp.weaver.step(sp, Input(), w)
         sp.x, sp.y, sp.vx, sp.vy = 400, 280, 0, 0
-        settle(sp, Input(), 30)
+        settle(sp, Input(), 60)
         self.assertEqual(sp.ground_id[0], 'webs')
         self.assertIn('web_cling', sp.forces)
         i = Input()
         i.hm = 1
+        settle(sp, i, 30)
+        x0 = sp.x
         settle(sp, i, 60)
-        self.assertAlmostEqual(sp.vx / 60, m.WEBWALK_SPD, delta=0.35)    # webwalk_spd 3 px/step along the strand
+        self.assertAlmostEqual((sp.x - x0) / 60, m.WEBWALK_SPD, delta=0.6)  # webwalk_spd 3 px/step on average
         self.assertEqual(sp.ground_id[0], 'webs')
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -15,7 +15,7 @@ import math
 import time
 
 
-SKIN = 0.5            # px: a circle resting this close to a one-way platform still stands on it
+SKIN = 2.0            # px: a circle resting this close to a one-way platform still stands on it (moving ropes too)
 
 
 def clamp(v, lo, hi):
@@ -76,6 +76,8 @@ class World:
         self.moved = {}                # (source, cid) -> (dx, dy) since the previous update of that source
         self.stamp = {}                # source -> time of the last update
         self.filter = None             # optional filter(source, colliders) -> colliders (visual check)
+        self.frames = {}               # source -> (origin x, origin y, scroll x, scroll y) game px: page coordinates
+                                       # of a page / app source, so web ends survive scrolling and re-rendering
         if boxes:
             self.set_boxes(boxes)
 
@@ -102,6 +104,7 @@ class World:
 
     def clear_source(self, source):
         self.sources.pop(source, None)
+        self.frames.pop(source, None)
 
     def set_boxes(self, boxes, source='windows'):
         """Compatibility: {id: (l, t, r, b)} as solid boxes (outer-window fallback)."""

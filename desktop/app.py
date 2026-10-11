@@ -145,8 +145,13 @@ class App:
         self.k = {key: self.spr[n] for key, n in SP.SKIN0.items()}
         try:                                          # web node sprite drawn at strand ends (draw_spider uses sWebNode)
             self.node = SP.load_sprites(assets, ['sWebNode'], QtGui.QPixmap)['sWebNode']
+            cs = SP.load_sprites(assets, ['sCursor', 'sCursorLarge'], QtGui.QPixmap)
+            self.cursor_spr = (cs['sCursor'], cs['sCursorLarge'])
         except (KeyError, FileNotFoundError):
             self.node = None
+            self.cursor_spr = None
+        self.cross = None                            # crosshair: eases toward the predicted web hit (lerp, L170)
+        self.mouse = None
         self.mons = WE.monitors()
         self.overlays = []
         for mo in self.mons:
@@ -267,6 +272,8 @@ class App:
             if cols:
                 src = 'uia:%d' % t['hwnd']
                 self.world.set_source(src, cols)
+                self.world.frames[src] = (t['rect'][0] / self.K, t['rect'][1] / self.K, 0.0,
+                                          r.get('scroll', 0.0) / self.K)     # scroll-proof web ends
                 live.add(src)
                 tops_used.add(t['hwnd'])
         for src in self.uia_sources - live:
@@ -373,6 +380,7 @@ class App:
         self.last_t = now
         inp = Input()
         inp.aim = self.cursor_game()
+        self.update_crosshair(inp.aim)
         if self.controls:
             inp.hm = ('right' in self.held) - ('left' in self.held)
             j = 'jump' in self.held
@@ -395,9 +403,7 @@ class App:
             stepped = True
         if stepped:
             wv = self.spider.weaver
-            sig = tuple((w.id, round(w.a.x), round(w.a.y), round(w.b.x), round(w.b.y)) for w in wv.webs)
-            if sig != getattr(self, '_web_sig', None) or wv.events:      # strands changed: repaint everywhere
-                self._web_sig = sig
+            if wv.events:                                                # strands made / snapped: repaint all
                 for ev in wv.events:
                     if ev[0] == 'snap':
                         print('web snapped (%s)' % ev[2], flush=True)
@@ -419,6 +425,28 @@ class App:
                 self.fps = self.fps_frames / (now - self.fps_t)
                 self.fps_frames, self.fps_t = 0, now
 
+    def update_crosshair(self, aim):
+        """Where a web shot toward the mouse would land now (first surface within max_weave_dist); the big crosshair
+        eases toward it like the game's crosshair_x/y (lerp 0.5)."""
+        self.mouse = aim
+        sp = self.spider
+        sx, sy = sp.spinneret()
+        dx, dy = aim[0] - sx, aim[1] - sy
+        d = math.hypot(dx, dy)
+        target = None
+        if d > 1:
+            rng = 1000.0                                # max_weave_dist (RECOVERED)
+            hit = self.world.raycast(sx, sy, sx + dx / d * rng, sy + dy / d * rng)
+            if hit:
+                target = (hit[0], hit[1])
+        if target is None:
+            self.cross = None
+        elif self.cross is None:
+            self.cross = target
+        else:
+            self.cross = (self.cross[0] + (target[0] - self.cross[0]) * 0.5,
+                          self.cross[1] + (target[1] - self.cross[1]) * 0.5)
+
     def update_all(self):
         for o in self.overlays:
             o.update()
@@ -429,11 +457,20 @@ class App:
         pad = LEGSPAN + 26
         r = QtCore.QRectF((sp.x - pad) * S, (sp.y - pad - (14 if self.controls else 0)) * S, 2 * pad * S,
                           (2 * pad + (14 if self.controls else 0)) * S)
-        st = sp.weaver.strand(sp)
-        for pt in ((sp.shot['x'], sp.shot['y']) if sp.shot else None, sp.anchor, (st[2], st[3]) if st else None):
+        pts = [(sp.shot['x'], sp.shot['y']) if sp.shot else None, sp.anchor]
+        for x1, y1, x2, y2 in sp.weaver.strand(sp):
+            pts += [(x1, y1), (x2, y2)]
+        for pt in pts:
             if pt:
                 r = r.united(QtCore.QRectF(min(sp.x, pt[0]) * S - 8, min(sp.y, pt[1]) * S - 8,
                                            abs(pt[0] - sp.x) * S + 16, abs(pt[1] - sp.y) * S + 16))
+        for w in sp.weaver.webs:                      # ropes move every frame: repaint their area, not everything
+            xs, ys = [q[0] for q in w.p], [q[1] for q in w.p]
+            r = r.united(QtCore.QRectF(min(xs) * S - 12, min(ys) * S - 12, (max(xs) - min(xs)) * S + 24,
+                                       (max(ys) - min(ys)) * S + 24))
+        for c in (self.cross, self.mouse):
+            if c and self.controls:
+                r = r.united(QtCore.QRectF((c[0] - 36) * S, (c[1] - 36) * S, 72 * S, 72 * S))
         if self.controls:
             r = r.united(QtCore.QRectF((sp.x - 120) * S / 1, (sp.y - pad - 30) * S, 240 * S, 40 * S))
         return r
@@ -483,8 +520,10 @@ class App:
         if sp.anchor:
             p.setPen(QtGui.QPen(QtGui.QColor(255, 60, 60), 2))
             p.drawEllipse(QtCore.QPointF(sp.anchor[0] * S, sp.anchor[1] * S), 6, 6)
-            if sp.anchor_ref:
-                p.drawText(QtCore.QPointF(sp.anchor[0] * S + 8, sp.anchor[1] * S - 8), 'anchor %s' % (sp.anchor_ref[0],))
+            e = sp.anchor_end
+            if e is not None:
+                p.drawText(QtCore.QPointF(sp.anchor[0] * S + 8, sp.anchor[1] * S - 8),
+                           'anchor %s' % (e.frame or e.key or 'fixed',))
         if sp.grounded:
             p.setPen(QtGui.QColor(255, 255, 0))
             p.drawText(QtCore.QPointF((sp.x - 20) * S, (sp.y + 24) * S), 'on %s' % (sp.ground_id,))
@@ -496,15 +535,19 @@ class App:
         pen = QtGui.QPen(QtGui.QColor(255, 255, 255, int(255 * 0.95)), max(1.0, S * 0.75))   # web_colour / web_alpha
         p.setPen(pen)
         for w in sp.weaver.webs:
-            p.drawLine(QtCore.QPointF(w.a.x * S, w.a.y * S), QtCore.QPointF(w.b.x * S, w.b.y * S))
+            p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(q[0] * S, q[1] * S) for q in w.p]))
         if self.node is not None:
             for w in sp.weaver.webs:
                 for e in (w.a, w.b):
                     self.draw(p, self.node, 0, e.x, e.y)
-        st = sp.weaver.strand(sp)
-        if st:
-            p.setPen(pen)
-            p.drawLine(QtCore.QPointF(st[0] * S, st[1] * S), QtCore.QPointF(st[2] * S, st[3] * S))
+        p.setPen(pen)
+        for x1, y1, x2, y2 in sp.weaver.strand(sp):
+            p.drawLine(QtCore.QPointF(x1 * S, y1 * S), QtCore.QPointF(x2 * S, y2 * S))
+        if self.controls and self.cursor_spr:      # crosshairs: mouse (sCursor) and where a web would land
+            if self.cross:
+                self.draw(p, self.cursor_spr[1], 0, self.cross[0], self.cross[1], 0.5, 0.5)
+            if self.mouse:
+                self.draw(p, self.cursor_spr[0], 0, self.mouse[0], self.mouse[1], 0.5, 0.5)
         end = sp.anchor or ((sp.shot['x'], sp.shot['y']) if sp.shot else None)
         if end:                                       # web_colour white, web_alpha 0.95 (RECOVERED); width APPROX
             sx, sy = sp.spinneret()

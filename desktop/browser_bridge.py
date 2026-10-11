@@ -201,6 +201,10 @@ class BrowserSource:
             covers = [t['rect'] for t in tops[:vp['z']] if not t['tool']]
             cols = colliders_for(tab, msg, vp, covers, self.scale)
             self.world.set_source(src, cols)
+            dpr = float(msg.get('dpr') or 1.0)                  # page coordinates for scroll-proof web ends
+            self.world.frames[src] = (vp['rect'][0] / self.scale, vp['rect'][1] / self.scale,
+                                      float(msg.get('scx', 0)) * dpr / self.scale,
+                                      float(msg.get('scy', 0)) * dpr / self.scale)
             live.add(src)
             tops_used.add(vp['top'])
             self.status[tab] = {'viewport': vp['rect'], 'elements': len(msg.get('els', [])), 'colliders': len(cols),
