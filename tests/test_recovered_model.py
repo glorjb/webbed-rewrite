@@ -107,6 +107,27 @@ class Webs(unittest.TestCase):
         self.assertAlmostEqual(m.snap_pitch(0.5), 75.0)
 
 
+class GrapplePull(unittest.TestCase):
+    def test_bbox_distance_unrotated(self):
+        # mask box (-9, 9, -11, 10) around (100, 200): x 91..109, y 189..210
+        self.assertEqual(m.player_bbox(100, 200, 0), (91, 189, 109, 210))
+        self.assertAlmostEqual(m.player_bbox_distance(100, 200, 0, 100, 150), 39.0)     # straight above the top edge
+        self.assertAlmostEqual(m.player_bbox_distance(100, 200, 0, 105, 200), 0.0)      # inside
+        self.assertAlmostEqual(m.player_bbox_distance(100, 200, 0, 113, 186), 5.0)      # corner: 4-3-5
+        self.assertEqual(m.player_bbox(100.4, 200.6, 0), (91, 190, 109, 211))           # edges rounded
+
+    def test_bbox_rotated_90(self):
+        # x' = -py, y' = px for a = 90: x -10..11, y -9..9
+        self.assertEqual(m.player_bbox(0, 0, 90), (-10, -9, 11, 9))
+
+    def test_close_range_pull(self):
+        fx, fy = m.grapple_pull_force(5.0, 0.3, -0.2, 90.0, 5, m.player_mass_kg())
+        self.assertAlmostEqual(fx, 0.0, places=6)
+        self.assertAlmostEqual(fy, -2.5, places=6)                                          # 5 * 0.5, straight up
+        self.assertAlmostEqual(m.grapple_pull_force(14.0, 0, 0, 0.0, 5, 1.0)[0], 5.0)    # clamp at 1
+        self.assertEqual(m.grapple_pull_force(0.0, 1, 1, 45.0, 5, 1.0), (0.0, 0.0))
+
+
 class Walking(unittest.TestCase):
     def test_target_velocity_follows_the_ground_angle(self):
         # xoff/yoff(3.5 * hm, 0, rclamp(angle, -45, 45)) = 3.5 * hm * (dcos a, dsin a)

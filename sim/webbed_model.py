@@ -281,13 +281,44 @@ def webshot_body_after_step(gx, gy, gh, gv):
 # P (pull strength, L661-L677) is NOT decoded yet: weave branch starts with weave_pull_power * clamp(d/10, 0, 1)
 # (L661, L666 hand-verified); further terms on L667-L677 are unresolved. Do not use for fidelity claims.
 def grapple_pull_force(d, vx_step, vy_step, dir_g_deg, P, mass_kg):
+    """Force (N) of the grapple pull. d > 16: the recovered blend. d <= 16: lengthdir(P * clamp(d / 10, 0, 1), dir_g)
+    (MEASURED, live W1 2026-10-11: 555 / 615 near-anchor frames exact with d = player_bbox_distance; the lift shows
+    clamp(d / 10, 0, 1) at L661 / L671). P = pull_power (5) was measured for a solid-attached grapple with retract
+    set and no input; other terms of L667-L677 (input direction, weave distance) are not decoded."""
     if d <= 16:
-        return 0.0, 0.0
+        k = P * min(max(d / 10.0, 0.0), 1.0)
+        return lengthdir_x(k, dir_g_deg), lengthdir_y(k, dir_g_deg)
     w = (1 - min(max((d - 10) / 64.0, 0.0), 1.0)) ** 2
     c = min(max(5.0, math.hypot(vx_step, vy_step)), d / 5.0)
     far = (lengthdir_x(P, dir_g_deg), lengthdir_y(P, dir_g_deg))
     near = (lengthdir_x(c, dir_g_deg) - vx_step, lengthdir_y(c, dir_g_deg) - vy_step - 10 * mass_kg)
     return far[0] + (near[0] - far[0]) * w, far[1] + (near[1] - far[1]) * w
+
+
+# distance_to_point(gx, gy) (L631) measures from the instance's bounding box. oPlayer's sprite sCircle has a manual
+# mask (data.win: bbox left 7, right 25, top 5, bottom 26, origin 16, 16) -> box (-9, 9, -11, 10) around (x, y),
+# rotated by image_angle, edges rounded to whole pixels. MEASURED against W1 (live 2026-10-11): with this d the
+# implied pull strength is constant (5.000) across the blend and the near-anchor law matches 555 / 615 frames;
+# centre distance does not fit. Rotation sense: the data match x' = px cos a - py sin a, y' = px sin a + py cos a
+# (MEDIUM: equivalent to GameMaker's counter-clockwise rotation with a mirrored image_xscale; not read).
+PLAYER_MASK_BOX = (-9, 9, -11, 10)
+
+
+def player_bbox(x, y, image_angle_deg, box=PLAYER_MASK_BOX):
+    l0, r0, t0, b0 = box
+    c, s = math.cos(math.radians(image_angle_deg)), math.sin(math.radians(image_angle_deg))
+    pts = [(px * c - py * s, px * s + py * c) for px in (l0, r0) for py in (t0, b0)]
+    rnd = lambda v: math.floor(v + 0.5)      # noqa: E731
+    return (rnd(x + min(p[0] for p in pts)), rnd(y + min(p[1] for p in pts)),
+            rnd(x + max(p[0] for p in pts)), rnd(y + max(p[1] for p in pts)))
+
+
+def player_bbox_distance(x, y, image_angle_deg, gx, gy):
+    """GML distance_to_point(gx, gy) for the player instance at (x, y)."""
+    l, t, r, b = player_bbox(x, y, image_angle_deg)
+    dx = l - gx if gx < l else (gx - r if gx > r else 0.0)
+    dy = t - gy if gy < t else (gy - b if gy > b else 0.0)
+    return math.hypot(dx, dy)
 
 
 # ---------------------------------------------------------------- walking (oPlayer_Step_0; see P1 section 5)

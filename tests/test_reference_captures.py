@@ -266,8 +266,43 @@ class WebShot(unittest.TestCase):
             self.skipTest('no new web shots in W* captures')
 
     def test_grapple_pull_force(self):
-        """oPlayer_Step_0 L681-L729: structure recovered, pull strength P (L661-L677) not decoded yet."""
-        self.skipTest('pull strength P not decoded yet; see tools/reference/analyze_grapple.py for implied P')
+        """oPlayer_Step_0 L631, L661-L729 on a grapple attached to a solid (retract set by the attach, L445), airborne,
+        no input: F = m dv/h - m g - F_drag must equal grapple_pull_force(d, v, dir_g, pull_power) with
+        d = player_bbox_distance (distance_to_point from the rotated mask box). Untorn adjacent frames only.
+        Derived from captures_failed/W1_attach_hang_20261011-064513/-064525 (677 / 723 pairs exact to 0.001 N; the
+        rest: 1 px box-edge rounding and contacts with the surface); this test checks other W1 captures.
+        Fraction thresholds allow those two known effects; P itself is not fitted."""
+        mass = m.player_mass_kg()
+        res = []
+        for s in need('W1'):
+            for a, b in cap.consecutive(s.frames):
+                if any(not fr.get('player') or not fr['player'].get('body') for fr in (a, b)):
+                    continue
+                vs = [fr['player'].get('vars') or {} for fr in (a, b)]
+                if any(v.get('attached') in (None, -4) or not v.get('grapple') or v.get('ground') not in (-4,)
+                       or not v.get('retract') or v.get('webwalk') not in (None, -4) for v in vs):
+                    continue
+                if any((fr.get('io') or {}).get('hm') or (fr.get('io') or {}).get('vm') for fr in (a, b)):
+                    continue
+                pa = a['player']
+                x, y = pa['body']['pos_px']
+                va, vb = pa['body']['vel_pxps'], b['player']['body']['vel_pxps']
+                gx, gy = vs[0]['gx'], vs[0]['gy']
+                fx = mass * (vb[0] - va[0]) * m.ROOM_SPEED * m.M_PER_PX
+                fy = mass * (vb[1] - va[1]) * m.ROOM_SPEED * m.M_PER_PX - mass * m.GRAVITY_MPS2[1]
+                ax, ay = m.player_air_drag_accel_pxps2(va[0], va[1])
+                fx -= mass * ax * m.M_PER_PX
+                fy -= mass * ay * m.M_PER_PX
+                d = m.player_bbox_distance(x, y, pa['image_angle'], gx, gy)
+                px, py = m.grapple_pull_force(d, va[0] / m.ROOM_SPEED, va[1] / m.ROOM_SPEED,
+                                              m.point_direction(x, y, gx, gy), m.PULL_POWER, mass)
+                res.append(math.hypot(fx - px, fy - py))
+        if len(res) < 50:
+            self.skipTest('INCONCLUSIVE: %d attached airborne frame pairs in W1 captures (need >= 50)' % len(res))
+        res.sort()
+        exact = sum(r < 0.001 for r in res) / len(res)
+        self.assertLess(res[len(res) // 2], 0.001, 'median force residual %.4f N' % res[len(res) // 2])
+        self.assertGreaterEqual(exact, 0.85, '%.1f%% of %d pairs within 0.001 N' % (100 * exact, len(res)))
 
 
 class WebGeometry(unittest.TestCase):

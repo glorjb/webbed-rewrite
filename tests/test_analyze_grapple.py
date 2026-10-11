@@ -1,6 +1,6 @@
 """analyze_grapple.py must recover a known pull strength from synthetic frames built with the recovered
 force structure (sim/webbed_model.grapple_pull_force) and Box2D's semi-implicit Euler step. This tests the
-inversion only; the real P is unknown until W* captures exist."""
+inversion only; the live values (P = pull_power, bbox distance) come from W1 captures (P1 doc)."""
 import math
 import os
 import sys
@@ -13,10 +13,10 @@ import analyze_grapple as ag   # noqa: E402
 import webbed_model as m       # noqa: E402
 
 
-def synth(x, y, vx, vy, gx, gy, P, drag=True, frame=10):
+def synth(x, y, vx, vy, gx, gy, P, drag=True, frame=10, image_angle=0.0):
     """Rows a, b: player at (x, y) with velocity (vx, vy) px/s, grapple anchor (gx, gy), pull strength P."""
     mass = m.player_mass_kg()
-    d = math.hypot(gx - x, gy - y)
+    d = m.player_bbox_distance(x, y, image_angle, gx, gy)       # GML distance_to_point, as the game measures
     F = m.grapple_pull_force(d, vx / 60, vy / 60, m.point_direction(x, y, gx, gy), P, mass)
     ax = F[0] / mass / m.M_PER_PX
     ay = F[1] / mass / m.M_PER_PX + m.GRAVITY_MPS2[1] / m.M_PER_PX
@@ -26,9 +26,9 @@ def synth(x, y, vx, vy, gx, gy, P, drag=True, frame=10):
     h = 1 / 60
     v = {'gx': gx, 'gy': gy, 'attached': 77, 'grapple': 1, 'ground': -4, 'webwalk': -4, 'webshot_node': -4}
     a = {'frame': frame, 'torn': 0, 'io': {'hm': 0, 'grapple': 1}, 'shots': [],
-         'player': {'body': {'pos_px': [x, y], 'vel_pxps': [vx, vy]}, 'vars': v}}
+         'player': {'image_angle': image_angle, 'body': {'pos_px': [x, y], 'vel_pxps': [vx, vy]}, 'vars': v}}
     b = {'frame': frame + 1, 'torn': 0, 'io': {'hm': 0, 'grapple': 1}, 'shots': [],
-         'player': {'body': {'pos_px': [x + (vx + h * ax) * h, y + (vy + h * ay) * h],
+         'player': {'image_angle': image_angle, 'body': {'pos_px': [x + (vx + h * ax) * h, y + (vy + h * ay) * h],
                              'vel_pxps': [vx + h * ax, vy + h * ay]}, 'vars': dict(v)}}
     return a, b
 
@@ -64,8 +64,10 @@ class GrappleInversion(unittest.TestCase):
         a, b = synth(100, 300, 0, 0, 160, 120, P=5.0)
         b['player']['vars']['ground'] = 3                   # contact: excluded
         self.assertFalse(ag.eligible(a, b))
-        a, b = synth(100, 300, 0, 0, 105, 295, P=5.0)       # d <= 16: no pull expected
-        self.assertEqual(ag.implied(a, b)['regime'], 'd<=16 (no pull expected)')
+        a, b = synth(100, 300, 0, 0, 105, 280, P=5.0)       # d <= 16: close-range law, not inverted for P
+        r = ag.implied(a, b)
+        self.assertTrue(r['regime'].startswith('d<=16'))
+        self.assertLess(r['near_residual'], 1e-6)
 
 
 if __name__ == '__main__':

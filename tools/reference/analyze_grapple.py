@@ -55,7 +55,7 @@ def eligible(a, b, allow_retract=False):
     return True
 
 
-def implied(a, b, bbox_offset=0.0, drag=True):
+def implied(a, b, bbox_offset=0.0, drag=True, distance='bbox'):
     """Implied P and perpendicular residual for one frame pair; None when the geometry gives no information."""
     mass = m.player_mass_kg()
     pa = a['player']
@@ -64,7 +64,10 @@ def implied(a, b, bbox_offset=0.0, drag=True):
     x, y = pa['body']['pos_px']
     gx, gy = pa['vars']['gx'], pa['vars']['gy']
     dc = math.hypot(gx - x, gy - y)
-    d = max(0.0, dc - bbox_offset)
+    if distance == 'bbox':     # GML distance_to_point: rotated mask box (sim/webbed_model.player_bbox_distance)
+        d = m.player_bbox_distance(x, y, pa['image_angle'], gx, gy)
+    else:
+        d = max(0.0, dc - bbox_offset)
     # net force on the body over the step (N), minus gravity and (hypothesis A) the scripted drag
     fx = mass * (vb[0] - va[0]) / H * m.M_PER_PX
     fy = mass * (vb[1] - va[1]) / H * m.M_PER_PX - mass * G_MPS2
@@ -75,8 +78,11 @@ def implied(a, b, bbox_offset=0.0, drag=True):
     out = {'frame': b['frame'], 'd_center': dc, 'd': d, 'speed_px_step': math.hypot(*va) / m.ROOM_SPEED,
            'F': (fx, fy)}
     if d <= 16:
-        out['regime'] = 'd<=16 (no pull expected)'
+        pred = m.grapple_pull_force(d, va[0] / m.ROOM_SPEED, va[1] / m.ROOM_SPEED, m.point_direction(x, y, gx, gy),
+                                    m.PULL_POWER, mass)
+        out['regime'] = 'd<=16 (pull_power * clamp(d/10, 0, 1) along the web)'
         out['F_mag'] = math.hypot(fx, fy)
+        out['near_residual'] = math.hypot(fx - pred[0], fy - pred[1])
         return out
     dir_g = m.point_direction(x, y, gx, gy)
     w = (1 - min(max((d - 10) / 64.0, 0.0), 1.0)) ** 2
@@ -103,8 +109,11 @@ def pairs_from_sessions(prefix, allow_retract=False, include_unusable=False):
 
 def summarise(rows):
     pull = [r for r in rows if r.get('regime') == 'pull']
-    out = {'pairs': len(rows), 'pull_pairs': len(pull),
-           'near_pairs_d_le_16': sum(1 for r in rows if r.get('regime', '').startswith('d<=16'))}
+    near = sorted(r['near_residual'] for r in rows if 'near_residual' in r)
+    out = {'pairs': len(rows), 'pull_pairs': len(pull), 'near_pairs_d_le_16': len(near)}
+    if near:
+        out['near_residual_N'] = {'median': near[len(near) // 2], 'within_0.001': sum(x < 0.001 for x in near),
+                                  'within_0.01': sum(x < 0.01 for x in near)}
     if not pull:
         return out
     P = [r['P'] for r in pull]
@@ -141,7 +150,9 @@ def summarise(rows):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('prefix', nargs='?', default='W')
-    ap.add_argument('--bbox-offset', type=float, default=0.0)
+    ap.add_argument('--distance', choices=('bbox', 'centre'), default='bbox',
+                    help='d as GML distance_to_point (rotated mask box; default) or centre distance - offset')
+    ap.add_argument('--bbox-offset', type=float, default=0.0, help='with --distance centre only')
     ap.add_argument('--json')
     ap.add_argument('--allow-retract', action='store_true',
                     help='keep frames with retract set: attaching to a solid sets retract = 1 at once (L445; live W1 '
@@ -149,14 +160,14 @@ def main():
     ap.add_argument('--include-unusable', action='store_true',
                     help='also read sessions rejected by the torn-row gate (only untorn frame pairs are used)')
     a = ap.parse_args()
-    report = {'capture_root': cap.CAPTURE_ROOT, 'prefix': a.prefix, 'bbox_offset': a.bbox_offset}
+    report = {'capture_root': cap.CAPTURE_ROOT, 'prefix': a.prefix, 'distance': a.distance, 'bbox_offset': a.bbox_offset}
     pairs = list(pairs_from_sessions(a.prefix, a.allow_retract, a.include_unusable))
     report.update(allow_retract=a.allow_retract, include_unusable=a.include_unusable)
     if not pairs:
         print('no eligible grapple frames in usable %s* captures under %s' % (a.prefix, cap.CAPTURE_ROOT))
         return 1
     for label, drag in (('A_with_air_drag', True), ('B_without_air_drag', False)):
-        rows = [dict(implied(x, y, a.bbox_offset, drag), session=n) for n, x, y in pairs]
+        rows = [dict(implied(x, y, a.bbox_offset, drag, a.distance), session=n) for n, x, y in pairs]
         report[label] = summarise(rows)
         report[label + '_rows'] = rows if a.json else None
         print('hypothesis %s:' % label)
