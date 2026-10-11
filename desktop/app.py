@@ -51,6 +51,14 @@ KEYMAP = {K.Key_A: 'left', K.Key_Left: 'left', K.Key_D: 'right', K.Key_Right: 'r
           K.Key_S: 'down', K.Key_Down: 'down', K.Key_Q: 'weave', K.Key_X: 'clear_webs'}
 
 
+def dashed(color, width):
+    """Debug lines are dashed (50 % gaps): the visual checks see the overlay too (Windows includes layered windows in
+    screen copies) and must not mistake the debug drawing for continuous surfaces."""
+    pen = QtGui.QPen(color, width)
+    pen.setDashPattern([3, 3])
+    return pen
+
+
 class Overlay(QtWidgets.QWidget):
     """One monitor's click-through layer; draws the part of the scene that falls on its monitor."""
     def __init__(self, app, screen, mon):
@@ -128,7 +136,7 @@ class Overlay(QtWidgets.QWidget):
 
 
 class App:
-    def __init__(self, qapp, scale, assets, debug_boxes=False):
+    def __init__(self, qapp, scale, assets, debug_boxes=False, use_vision=False, use_uia=True):
         self.qapp = qapp
         self.K = float(scale)                       # physical pixels per game pixel
         self.debug_boxes = debug_boxes
@@ -160,9 +168,15 @@ class App:
         self.fps_frames, self.fps_t, self.fps = 0, time.perf_counter(), 0.0
         self.tops, self.viewports = [], []
         self.browser = BrowserSource(self.world, self.K)
-        self.vision = VIS.VisualCheck(CAP.grab_bgra)
+        self.capture = VIS.ScreenCache(CAP.grab_bgra, self.mons)
+        self.vision = VIS.VisualCheck(self.capture.grab)
+        self.rect_finder = VIS.RectDetector(self.capture, self.mons) if use_vision else None
+        self._rects_seen = None
+        self.use_uia = use_uia
         self.vision_cands = {}
-        self.world.filter = self.visual_filter
+        self.use_vision = use_vision
+        if use_vision:                                # EXPERIMENTAL pixel checks; the default trusts the app sources
+            self.world.filter = self.visual_filter
         self.uia = UIA.UIASource()
         self.uia_sources = set()
         self.uia_tops = set()
@@ -181,8 +195,13 @@ class App:
             print('browser bridge listening on 127.0.0.1:%d' % self.browser.server.port, flush=True)
         else:
             print('browser bridge NOT available (%s); outer windows only' % self.browser.server.error, flush=True)
-        self.uia.start()
-        self.vision.start()
+        if self.use_uia:
+            self.uia.start()
+        if self.use_vision:
+            self.capture.start()
+            self.vision.start()
+        if self.rect_finder:
+            self.rect_finder.start()
         self.refresh_windows()
         self.wtimer = QtCore.QTimer()
         self.wtimer.timeout.connect(self.refresh_windows)
@@ -205,13 +224,19 @@ class App:
         except OSError:
             return
         self.tops = tops
-        self.uia.set_targets([(t['hwnd'], t['rect'], t['class']) for t in tops if not t['tool']])
-        self.update_uia()
+        if self.rect_finder:
+            rects = self.rect_finder.snapshot()
+            if rects != self._rects_seen:
+                self._rects_seen = rects
+                self.world.set_source('vision', VIS.rect_colliders(rects, self.K))
+        if self.use_uia:
+            self.uia.set_targets([(t['hwnd'], t['rect'], t['class']) for t in tops if not t['tool']])
+            self.update_uia()
         self.rebuild_windows()
 
     def visual_filter(self, source, cols):
         """World hook: page / app edges count only where the screen shows an edge (desktop/vision.py)."""
-        if source == 'webs':                          # our own strands are drawn on the overlay, not on screen
+        if source in ('webs', 'vision'):              # own strands / already visual edges: no second check
             return cols
         kept, cands = VIS.filter_colliders(cols, self.vision, self.K)
         self.vision_cands[source] = cands
@@ -375,7 +400,7 @@ class App:
                                    o.mon['rect'][3] - o.mon['rect'][1])
                 if mr.intersects(u):
                     o.update(o.to_logical(u.intersected(mr)))
-            if self.debug_boxes and now - self.last_debug_paint > 0.05:
+            if self.debug_boxes and now - self.last_debug_paint > 0.2:
                 self.last_debug_paint = now
                 self.update_all()
             self.fps_frames += 1
@@ -422,22 +447,26 @@ class App:
         for c in self.world.colliders():
             g = c.geom
             if c.kind == 'box':
-                p.setPen(QtGui.QPen(QtGui.QColor(0, 255, 0, 170), 2))
+                p.setPen(dashed(QtGui.QColor(0, 255, 0, 170), 2))
                 p.drawRect(QtCore.QRectF(g[0] * S, g[1] * S, (g[2] - g[0]) * S, (g[3] - g[1]) * S))
             elif c.kind == 'platform':
                 if c.source.startswith('uia:'):
                     col = QtGui.QColor(255, 160, 0, 230)          # UI Automation elements
+                elif c.source == 'vision':
+                    col = QtGui.QColor(255, 80, 200, 230)         # screen-wide visual edges
+                elif c.source == 'webs':
+                    continue                                      # drawn as webs
                 elif c.source.startswith('browser:'):
                     col = QtGui.QColor(0, 230, 255, 230)          # page elements
                 else:
                     col = QtGui.QColor(0, 255, 0, 200)            # window title-bar platforms
-                p.setPen(QtGui.QPen(col, 3))
+                p.setPen(dashed(col, 3))
                 p.drawLine(QtCore.QPointF(g[0] * S, g[1] * S), QtCore.QPointF(g[2] * S, g[3] * S))
                 if c.source.startswith('browser:'):
                     p.setPen(col)
                     p.drawText(QtCore.QPointF(g[0] * S + 2, g[1] * S - 3), '%s:%s' % (c.source.split(':')[-1], c.cid))
             else:
-                p.setPen(QtGui.QPen(QtGui.QColor(255, 0, 255, 120), 1, K.DashLine))
+                p.setPen(dashed(QtGui.QColor(255, 0, 255, 120), 1))
                 p.drawLine(QtCore.QPointF(g[0] * S, g[1] * S), QtCore.QPointF(g[2] * S, g[3] * S))
         sp = self.spider
         if sp.anchor:
@@ -507,11 +536,15 @@ def main(argv=None):
     ap.add_argument('--scale', type=float, default=3.0, help='physical screen pixels per game pixel (default 3)')
     ap.add_argument('--assets', help='local Webbed extraction (default %s or env DP_ASSETS)' % SP.DEFAULT_ASSETS)
     ap.add_argument('--controls', action='store_true', help='start in control mode')
+    ap.add_argument('--vision', action='store_true',
+                    help='EXPERIMENTAL: pixel checks and visual rectangles (more CPU)')
+    ap.add_argument('--no-uia', action='store_true',
+                    help='do not read app / browser-tab elements via UI Automation (window edges only)')
     ap.add_argument('--debug', '--debug-boxes', dest='debug', action='store_true',
                     help='show collision geometry (also Ctrl+Alt+D)')
     a = ap.parse_args(argv)
     qapp = QtWidgets.QApplication(sys.argv[:1])
-    app = App(qapp, a.scale, SP.assets_dir(a.assets), a.debug)
+    app = App(qapp, a.scale, SP.assets_dir(a.assets), a.debug, use_vision=a.vision, use_uia=not a.no_uia)
     app.start()
     if a.controls:
         app.set_controls(True)

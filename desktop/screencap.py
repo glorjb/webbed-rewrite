@@ -1,7 +1,8 @@
 """Read-only screen capture of physical desktop pixels, for checking which reported surfaces are actually visible.
 
-Uses BitBlt from the screen DC WITHOUT CAPTUREBLT, so layered windows (the Desktop Playground overlays: spider, webs,
-debug lines) are not in the image. Pixels never leave the process and are not stored.
+Uses BitBlt from the screen DC. On current Windows the image DOES include layered windows, i.e. our own overlay
+(spider, webs, debug lines); the visual checks are built to reject them (debug lines are dashed). Pixels never leave
+the process and are not stored.
 """
 import ctypes
 from ctypes import wintypes

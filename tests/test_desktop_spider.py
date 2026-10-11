@@ -230,17 +230,31 @@ class OperaAndUIA(unittest.TestCase):
         exact = [{'top': 7, 'z': 0, 'rect': (64, 128, 2554, 1598)}]
         self.assertEqual(BB.match_viewport(msg, exact, tops, clients={0: (0, 0, 2560, 1600)})['rect'], exact[0]['rect'])
 
-    def test_uia_elements_follow_their_window_and_are_clipped(self):
+    def test_uia_classification_ported_from_desktop_dude(self):
         from desktop import uia_source as U
-        res = {'rect': (100, 100, 900, 700), 'els': [(50000, 200, 300, 400, 340), (50000, 120, 110, 880, 690)]}
-        cols = U.colliders_for_window(5, res, (150, 120, 950, 720), [], 1.0)       # window moved by (+50, +20)
-        tops = [c for c in cols if c.kind == 'platform']
-        self.assertEqual(len(tops), 1)                                             # the window-sized pane is skipped
-        self.assertEqual(tops[0].geom, (250.0, 320.0, 450.0, 320.0))
-        self.assertEqual(tops[0].source, 'uia:5')
-        cols = U.colliders_for_window(5, res, (100, 100, 900, 700), [(250, 0, 350, 400)], 1.0)
-        self.assertEqual(sorted(c.geom[:3:2] for c in cols if c.kind == 'platform'), [(200.0, 250.0), (350.0, 400.0)])
+        win = (0, 0, 1600, 1000)
+        self.assertEqual(U.classify(U.BUTTON, 10, 10, 110, 46, win), 'button')
+        self.assertIsNone(U.classify(U.BUTTON, 10, 10, 20, 20, win))                 # too small
+        self.assertEqual(U.classify(U.IMAGE, 0, 0, 360, 200, win), 'image')          # a thumbnail
+        self.assertEqual(U.classify(U.HYPERLINK, 0, 0, 300, 180, win), 'box')        # a link card
+        self.assertIsNone(U.classify(U.HYPERLINK, 0, 0, 80, 20, win))                # a text link
+        self.assertEqual(U.classify(U.GROUP, 100, 100, 1060, 640, win), 'media')     # a video player
+        self.assertIsNone(U.classify(U.GROUP, 0, 0, 1600, 900, win))                 # the whole window
 
+    def test_uia_elements_follow_their_window_scroll_and_are_clipped(self):
+        from desktop import uia_source as U
+        res = {'rect': (100, 100, 900, 700), 'els': [('image', 200, 300, 400, 420)], 'scroll': 0.0}
+        cols = U.colliders_for_window(5, res, (150, 120, 950, 720), [], 1.0)       # window moved by (+50, +20)
+        top = [c for c in cols if c.kind == 'platform'][0]
+        self.assertEqual(top.geom, (252.0, 320.0, 448.0, 320.0))                   # 2 px inset, like Desktop Dude
+        self.assertEqual(top.source, 'uia:5')
+        # scrolled by 40 px: same page-relative key, so a spider standing on it rides along
+        res2 = {'rect': (100, 100, 900, 700), 'els': [('image', 200, 260, 400, 380)], 'scroll': 40.0}
+        top2 = [c for c in U.colliders_for_window(5, res2, (100, 100, 900, 700), [], 1.0) if c.kind == 'platform'][0]
+        top1 = [c for c in U.colliders_for_window(5, res, (100, 100, 900, 700), [], 1.0) if c.kind == 'platform'][0]
+        self.assertEqual(top1.cid, top2.cid)
+        cols = U.colliders_for_window(5, res, (100, 100, 900, 700), [(250, 0, 350, 400)], 1.0)  # window above
+        self.assertEqual(sorted(c.geom[:3:2] for c in cols if c.kind == 'platform'), [(202.0, 250.0), (350.0, 398.0)])
 
 class VisualCheck(unittest.TestCase):
     """Only edges the screen actually shows become surfaces."""
@@ -280,6 +294,62 @@ class VisualCheck(unittest.TestCase):
         chk._check_once()
         kept, _ = V.filter_colliders(cols, chk, 1.0)
         self.assertEqual([(c.cid, c.geom) for c in kept], [('a', (50.0, 40.0, 150.0, 40.0))])
+
+    def test_screen_edges_find_pictures_not_words(self):
+        import numpy as np
+        from desktop import vision as V
+        im = np.full((200, 600, 4), 240, np.uint8)
+        im[100:160, 100:400, :3] = 30                                  # a 300 px picture
+        for x in range(420, 560, 12):
+            im[50:62, x:x + 8, :3] = 0                                 # a word
+        self.assertEqual([e[:3] for e in V.screen_edges(im)], [(99, 100, 400), (159, 100, 400)])
+        moved = [(y + 40, s, e, st) for y, s, e, st in V.screen_edges(im)]     # video content between captures
+        self.assertEqual(V.stable(V.screen_edges(im), moved), [])
+        self.assertEqual(len(V.stable(V.screen_edges(im), V.screen_edges(im))), 2)
+
+
+class VisualRects(unittest.TestCase):
+    """Objects = visible outlines (two sides + top or bottom); text never forms one; video content is not a surface."""
+    def page(self):
+        import numpy as np
+        im = np.full((400, 800, 4), 30, np.uint8)               # dark page
+        im[50:200, 100:400, :3] = 200                           # a thumbnail
+        im[250:330, 500:700, :3] = 200                          # a card...
+        im[320:330, 500:700, :3] = 30                           # ...whose bottom blends into the background
+        for x in range(450, 760, 14):
+            im[60:72, x:x + 9, :3] = 250                        # a line of text
+        return im
+
+    def test_pictures_found_text_ignored(self):
+        from desktop import vision as V
+        rects = sorted(V.find_rects(self.page()))
+        self.assertEqual(len(rects), 2)
+        for got, want in zip(rects, [(100, 50, 400, 200), (500, 250, 700, 320)]):
+            for g, w2 in zip(got, want):
+                self.assertLessEqual(abs(g - w2), 3)
+
+    def test_rectangles_inside_a_playing_video_are_dropped(self):
+        import numpy as np
+        from desktop import vision as V
+        a = np.full((400, 800, 4), 30, np.uint8)
+        a[40:360, 60:740, :3] = 90                              # video player
+        a[100:200, 100:300, :3] = 220                           # a panel inside the video
+        b = a.copy()
+        b[220:340, 320:720, :3] = 180                           # next frame: the picture changed
+        class Cache:
+            def __init__(self):
+                self.f = None
+            def frame(self, device):
+                return self.f
+        cache = Cache()
+        det = V.RectDetector(cache, [{'device': 'm', 'rect': (0, 0, 800, 400)}])
+        cache.f = (1, (0, 0, 800, 400), a)
+        det._once()
+        cache.f = (2, (0, 0, 800, 400), b)
+        det._once()
+        rects = det.snapshot()
+        self.assertTrue(any(abs(q[0] - 60) <= 3 and abs(q[1] - 40) <= 3 for q in rects))    # the player frame
+        self.assertFalse(any(abs(q[0] - 100) <= 3 and abs(q[1] - 100) <= 3 for q in rects)) # not the panel
 
 
 class Weaving(unittest.TestCase):
