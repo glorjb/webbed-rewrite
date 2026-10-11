@@ -464,8 +464,10 @@ class App:
             if pt:
                 r = r.united(QtCore.QRectF(min(sp.x, pt[0]) * S - 8, min(sp.y, pt[1]) * S - 8,
                                            abs(pt[0] - sp.x) * S + 16, abs(pt[1] - sp.y) * S + 16))
-        for w in sp.weaver.webs:                      # ropes move every frame: repaint their area, not everything
-            xs, ys = [q[0] for q in w.p], [q[1] for q in w.p]
+        lines = sp.weaver.lines()                     # strands move every frame: repaint their area
+        if lines:
+            xs = [v for ln in lines for v in (ln[0], ln[2])]
+            ys = [v for ln in lines for v in (ln[1], ln[3])]
             r = r.united(QtCore.QRectF(min(xs) * S - 12, min(ys) * S - 12, (max(xs) - min(xs)) * S + 24,
                                        (max(ys) - min(ys)) * S + 24))
         for c in (self.cross, self.mouse):
@@ -528,31 +530,52 @@ class App:
             p.setPen(QtGui.QColor(255, 255, 0))
             p.drawText(QtCore.QPointF((sp.x - 20) * S, (sp.y + 24) * S), 'on %s' % (sp.ground_id,))
 
+    def draw_pixel_lines(self, p, lines):
+        """Webs as in the game: 1-game-pixel lines (web_colour white, web_alpha 0.95), drawn at game resolution and
+        scaled up with no smoothing, so they are pixelated exactly like the sprites."""
+        if not lines:
+            return
+        S = self.K
+        x0 = int(math.floor(min(min(l[0], l[2]) for l in lines))) - 2
+        y0 = int(math.floor(min(min(l[1], l[3]) for l in lines))) - 2
+        x1 = int(math.ceil(max(max(l[0], l[2]) for l in lines))) + 2
+        y1 = int(math.ceil(max(max(l[1], l[3]) for l in lines))) + 2
+        w, h = x1 - x0, y1 - y0
+        if w <= 0 or h <= 0 or w * h > 4000000:
+            return
+        img = QtGui.QImage(w, h, QtGui.QImage.Format_ARGB32_Premultiplied)
+        img.fill(0)
+        q = QtGui.QPainter(img)
+        q.setRenderHint(QtGui.QPainter.Antialiasing, False)
+        q.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, int(255 * 0.95)), 1))
+        for ax, ay, bx, by in lines:
+            q.drawLine(int(round(ax)) - x0, int(round(ay)) - y0, int(round(bx)) - x0, int(round(by)) - y0)
+        q.end()
+        p.save()
+        p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform, False)
+        p.drawImage(QtCore.QRectF(x0 * S, y0 * S, w * S, h * S), img)
+        p.restore()
+
     def paint_scene(self, p):
         sp, S, k = self.spider, self.K, self.k
         if self.debug_boxes:
             self.paint_debug(p)
         pen = QtGui.QPen(QtGui.QColor(255, 255, 255, int(255 * 0.95)), max(1.0, S * 0.75))   # web_colour / web_alpha
         p.setPen(pen)
-        for w in sp.weaver.webs:
-            p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(q[0] * S, q[1] * S) for q in w.p]))
+        lines = sp.weaver.lines() + sp.weaver.strand(sp)
+        grapple_end = sp.anchor or ((sp.shot['x'], sp.shot['y']) if sp.shot else None)
+        if grapple_end:
+            gsx, gsy = sp.spinneret()
+            lines.append((gsx, gsy, grapple_end[0], grapple_end[1]))
+        self.draw_pixel_lines(p, lines)
         if self.node is not None:
-            for w in sp.weaver.webs:
-                for e in (w.a, w.b):
-                    self.draw(p, self.node, 0, e.x, e.y)
-        p.setPen(pen)
-        for x1, y1, x2, y2 in sp.weaver.strand(sp):
-            p.drawLine(QtCore.QPointF(x1 * S, y1 * S), QtCore.QPointF(x2 * S, y2 * S))
+            for n in sp.weaver.nodes:
+                self.draw(p, self.node, 0, n.x, n.y)
         if self.controls and self.cursor_spr:      # crosshairs: mouse (sCursor) and where a web would land
             if self.cross:
                 self.draw(p, self.cursor_spr[1], 0, self.cross[0], self.cross[1], 0.5, 0.5)
             if self.mouse:
                 self.draw(p, self.cursor_spr[0], 0, self.mouse[0], self.mouse[1], 0.5, 0.5)
-        end = sp.anchor or ((sp.shot['x'], sp.shot['y']) if sp.shot else None)
-        if end:                                       # web_colour white, web_alpha 0.95 (RECOVERED); width APPROX
-            sx, sy = sp.spinneret()
-            p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, int(255 * 0.95)), max(1.0, S * 0.75)))
-            p.drawLine(QtCore.QPointF(sx * S, sy * S), QtCore.QPointF(end[0] * S, end[1] * S))
         tilt = sp.tilt
         c, s = math.cos(math.radians(tilt)), math.sin(math.radians(tilt))
 

@@ -287,8 +287,11 @@ class Spider:
             if hit:
                 hx, hy, key = hit
                 self.anchor = (hx, hy)              # attach; retract set: pull (VALIDATED W1)
-                from desktop.webs import End
-                self.anchor_end = End(hx, hy, key, self.world)
+                from desktop.webs import End, SOURCE
+                if isinstance(key, tuple) and key[0] == SOURCE:     # onto a web: a junction node it can pull on
+                    self.anchor_end = self.weaver.node_at_hit(hx, hy, key, self.world)[0]
+                else:
+                    self.anchor_end = End(hx, hy, key, self.world)
                 s['x'], s['y'] = hx, hy
             else:
                 s['x'], s['y'] = nx, ny

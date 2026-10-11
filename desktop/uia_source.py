@@ -33,7 +33,7 @@ PAGE_CHILD_CLASSES = ('Chrome_RenderWidgetHostHWND',)
 MAX_ELEMENTS = 160
 SCAN_BUDGET_S = 0.3
 FG_MAX_AGE_S, BG_MAX_AGE_S = 0.8, 3.0
-POLL_S = 0.08
+POLL_S = 0.033                   # scroll position polled ~30x per second
 SETTLE_S = 0.3
 
 # UI Automation control type ids
@@ -192,6 +192,10 @@ class UIASource:
             t0 = time.perf_counter()
             els, doc = self._scan_window(hwnd, rect)
             self.scan_ms[hwnd] = (time.perf_counter() - t0) * 1000
+            if old is not None and old['rect'] == rect:
+                d = scroll_shift(old['els'], els)            # exact correction of the estimated scroll offset
+                if d:
+                    self.scroll[hwnd] = self.scroll.get(hwnd, 0.0) - d
             with self.lock:
                 self.results[hwnd] = {'rect': rect, 'els': els, 'doc': doc, 't': now,
                                       'scroll': self.scroll.get(hwnd, 0.0)}
@@ -298,6 +302,22 @@ class UIASource:
             if r is not None:
                 r['els'] = [(k, l, t - d, rr, b - d) for k, l, t, rr, b in r['els']]
                 r['scroll'] = self.scroll[hwnd]
+
+
+def scroll_shift(old_els, new_els, tol=2):
+    """Vertical shift (px) of a page between two scans: the most common offset of same-sized elements (Desktop Dude's
+    scroll_shift). Positive: the content is lower than the old (scroll-shifted) positions predicted."""
+    from collections import Counter
+    votes, index = Counter(), {}
+    for e in old_els:
+        index.setdefault((e[0], round(e[1] / tol), round((e[3] - e[1]) / tol), round((e[4] - e[2]) / tol)), []).append(e)
+    for e in new_els:
+        for o in index.get((e[0], round(e[1] / tol), round((e[3] - e[1]) / tol), round((e[4] - e[2]) / tol)), ()):
+            votes[e[2] - o[2]] += 1
+    if not votes:
+        return 0
+    dy, n = votes.most_common(1)[0]
+    return dy if n >= 3 and n >= len(new_els) * 0.25 else 0
 
 
 def colliders_for_window(hwnd, res, cur_rect, covers, scale, min_len=30):

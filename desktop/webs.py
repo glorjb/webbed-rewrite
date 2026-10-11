@@ -1,41 +1,43 @@
-"""Permanent webs (weaving): elastic rope strands spun between two aimed points.
+"""Web network (weaving), modelled on the game's own webs: straight strands (oWeb) between nodes (oWebNode).
 
-Weave (as in the game: a web between two places, not to the spider): press the weave button to shoot a strand at the
-crosshair (point A, web_weave_speed 35 px/frame, max_weave_dist 1000: RECOVERED); while held, the strand runs from A
-to the spider; on release a second shot flies to where the crosshair is then (point B) and the web is spun between A
-and B. If the second shot finds nothing within reach, the web ends where the spider is.
-
-Each end hangs on what it hit: on a page / app it is kept in that page's own coordinates (window or viewport origin
-+ page position - scroll), so it survives scrolling and elements re-rendering, and lets go only when the page / window
-itself disappears; on a window it follows the window; on a screen edge it is fixed.
-
-Strands are taut elastic strings (DESKTOP approximation of the game's stretchy oWeb strands): the spider's weight bends
-a strand into a dip under its feet, the dip springs and settles (a landing makes it bounce), and taut strands (ends
-pulled apart) dip less. Recovered rules kept: rest length, stretch
-max(length / 20, 1) and the jerk break (oWeb_Step_2 L56-L59). DESKTOP placeholder: a strand stretched beyond 3x its
-rest length snaps.
+Game model (recovered, sim/webbed_model.py / P1 doc):
+  * a strand is a straight line between two nodes; it pulls its ends together with
+    F = web_pull_power * min(1, (current_length - length) / stretch)  (0 below 0.1 N), stretch = max(length / 20, 1)
+  * a node is either attached to something (a surface: here a window, page / app element or screen edge) or a free
+    physics body (oWebNode: radius 2 px, density 2, linear damping 2) where strands meet;
+  * a strand snaps on the jerk rule (length change reversing with both changes > 4 px, oWeb_Step_2 L56-L59);
+  * web walking: the spider puts half its weight into the strand, split between its two ends by position
+    (oPlayer_Step_0 L1159-L1169).
+Weaving between two aimed points (A, then B on release). When A or B hits a strand, the strand is split at a new free
+junction node, so webs connect and pull on each other; a new strand that crosses existing strands is joined to them
+at the crossings. When a web is attached onto another web, short connector strands branch from the junction to the
+nearest other strands (APPROX: the game's exact connector rule is not decoded).
+Ends on pages / apps are kept in the page's coordinates (World.frames), so they scroll with the page.
 """
 import math
 
 from desktop import colliders as C
 import webbed_model as m
 
-MAX_WEBS = 40
-WALKABLE_DEG = 60.0
-OVERSTRETCH = 3.0
 SOURCE = 'webs'
-SAMPLES = 16               # shape points per strand
-SAG = 1.0                  # px: resting sag of an unloaded strand
-LOAD_SAG = 0.00035         # dip per (px/s^2 of load * px of chord): ~20 px under the spider on a 600 px strand
-SPRING = 140.0             # 1/s^2: dip spring (bounce frequency)
-DAMP = 7.0                 # 1/s: dip damping (settles in about a second)
-KICK = 0.25                # share of a landing speed that plucks the strand
-LOAD = 1.0                 # the spider's weight on a strand (x g)
+MAX_STRANDS = 160
+WALKABLE_DEG = 60.0
+OVERSTRETCH = 3.0          # DESKTOP placeholder: windows are never pulled, so a strand pulled beyond 3x snaps
 H = 1.0 / 60.0
+SUBSTEPS = 4
+NODE_R_M = 2 * m.M_PER_PX                                      # oWebNode radius 2 px
+NODE_MASS = m.WEB_NODE['density'] * math.pi * NODE_R_M ** 2    # Box2D mass of the node circle (kg)
+NODE_DAMPING = m.WEB_NODE['lin_damping']                       # Box2D linear damping 2.0
+PULL = m.WEB_PULL_POWER                                        # 1 N
+CONNECT_RADIUS = 45.0      # APPROX: connector strands reach strands this close to a new junction (game px)
+CONNECTORS = 2             # APPROX: at most this many connectors per junction
+MIN_STRAND = 4.0
+PRETENSION = 0.97          # APPROX: rest length / spanned distance of a new strand (~0.6 N with the recovered stretch)
+MASS_SPIDER = m.player_mass_kg()
 
 
 class End:
-    """A strand / grapple end: fixed point, attached to a collider, or kept in its page's coordinates."""
+    """Where a node hangs: fixed point, attached to a collider, or kept in its page's coordinates."""
     __slots__ = ('x', 'y', 'key', 'ox', 'oy', 'frame', 'fx', 'fy')
 
     def __init__(self, x, y, key=None, world=None):
@@ -44,7 +46,7 @@ class End:
         if key is None or world is None or not isinstance(key, tuple):
             return
         fr = world.frames.get(key[0])
-        if fr is not None:                       # page / app: page coordinates (scroll-proof)
+        if fr is not None:                       # page / app: page coordinates (moves exactly with the scroll)
             self.frame = key[0]
             self.fx, self.fy = x - fr[0] + fr[2], y - fr[1] + fr[3]
             return
@@ -54,7 +56,6 @@ class End:
             self.key, self.ox, self.oy = key, x - gx, y - gy
 
     def update(self, world):
-        """False when what it hangs on is gone."""
         if self.frame is not None:
             fr = world.frames.get(self.frame)
             if fr is None:
@@ -71,108 +72,147 @@ class End:
         return True
 
 
-class Web:
-    """A taut elastic strand. Shape: the chord A-B bent at the spider's foot into a V (a taut string under a point
-    load); the dip depth is a damped spring toward load * u * (1 - u) * chord / tension, so a landing spider makes the
-    strand bounce and settle. Tension rises with stretch (recovered stretch = max(length / 20, 1)). DESKTOP model of
-    the game's stretchy oWeb strands; rendering samples the shape into SAMPLES points."""
+class Node:
     _next = 1
 
-    def __init__(self, a, b):
-        self.id = Web._next
-        Web._next += 1
-        self.a, self.b = a, b
-        self.length = max(1.0, math.hypot(b.x - a.x, b.y - a.y))             # rest length
-        self.stretch = m.web_stretch_for(self.length)                          # RECOVERED (reset_web_tracking)
-        self.buf = [self.length] * 3                                           # length_buffer_1..3
-        self.u = 0.5                                                           # where the load / dip is (0..1)
-        self.dip = 0.0                                                         # px, perpendicular, + = down
-        self.dip_v = 0.0
-        self.load = 0.0                                                        # px/s^2 equivalent this frame
-        self.p = []
-        self._shape()
+    def __init__(self, x, y, end=None):
+        self.id = Node._next
+        Node._next += 1
+        self.x, self.y = x, y
+        self.vx = self.vy = 0.0
+        self.fx = self.fy = 0.0          # accumulated force this substep (N)
+        self.fx_ext = self.fy_ext = 0.0  # external force this frame (grapple pull)
+        self.end = end                   # End when attached to a surface, None when free (physics body)
+        self.alive = True
 
-    def chord(self):
-        return math.hypot(self.b.x - self.a.x, self.b.y - self.a.y)
+    def update(self, world):
+        """Grapple-anchor interface: True while the node exists."""
+        return self.alive
+
+
+class Strand:
+    _next = 1
+
+    def __init__(self, a, b, length=None):
+        self.id = Strand._next
+        Strand._next += 1
+        self.a, self.b = a, b
+        # rest length; a new strand is spun slightly taut (PRETENSION, APPROX) so webs look straight as in the game
+        self.length = max(1.0, length if length is not None else self.current() * PRETENSION)
+        self.stretch = m.web_stretch_for(self.length)                              # RECOVERED
+        self.buf = [self.current()] * 3
 
     def current(self):
-        return sum(math.hypot(self.p[i + 1][0] - self.p[i][0], self.p[i + 1][1] - self.p[i][1])
-                   for i in range(len(self.p) - 1))
-
-    def load_at(self, x, y, amount):
-        """The spider stands at (x, y): the dip moves under its feet."""
-        ax, ay, bx, by = self.a.x, self.a.y, self.b.x, self.b.y
-        ex, ey = bx - ax, by - ay
-        L2 = ex * ex + ey * ey or 1.0
-        self.u = max(0.05, min(0.95, ((x - ax) * ex + (y - ay) * ey) / L2))
-        self.load += amount
-
-    def kick(self, v):
-        """Something landed on the strand with downward speed v (px/s): pluck it."""
-        self.dip_v += v * KICK
-
-    def _shape(self):
-        ax, ay, bx, by = self.a.x, self.a.y, self.b.x, self.b.y
-        ex, ey = bx - ax, by - ay
-        L = math.hypot(ex, ey) or 1.0
-        nx, ny = -ey / L, ex / L                     # perpendicular; make it point down (y grows downward)
-        if ny < 0:
-            nx, ny = -nx, -ny
-        u = self.u
-        self.p = []
-        for k in range(SAMPLES + 1):
-            t = k / SAMPLES
-            f = t / u if t <= u else (1 - t) / (1 - u)                     # V shape under the load
-            f = f * f * (3 - 2 * f)                                         # rounded (smoothstep) like a rope
-            d = self.dip * f
-            self.p.append([ax + ex * t + nx * d, ay + ey * t + ny * d])
-
-    def step(self, world):
-        """Follow the ends, spring the dip; returns a reason string when the strand snaps."""
-        if not self.a.update(world) or not self.b.update(world):
-            return 'surface gone'
-        chord = self.chord()
-        over = max(0.0, chord - self.length)
-        tension = 1.0 + over / self.stretch                                 # taut strands dip less
-        target = SAG + self.load * LOAD_SAG * self.u * (1 - self.u) * chord / tension
-        self.dip_v += (SPRING * (target - self.dip) - DAMP * self.dip_v) * H
-        self.dip += self.dip_v * H
-        self.dip = max(-chord * 0.2, min(self.dip, chord * 0.45))
-        self.load = 0.0
-        self._shape()
-        cl = self.current()
-        self.buf = [cl, self.buf[0], self.buf[1]]
-        if m.web_should_break(self.buf[0], self.buf[1], self.buf[2]):        # RECOVERED jerk rule
-            return 'jerk'
-        if chord > OVERSTRETCH * self.length:
-            return 'overstretched'
-        return None
+        return math.hypot(self.b.x - self.a.x, self.b.y - self.a.y)
 
     def tension(self):
-        """Recovered oWeb tension magnitude for the strand's current length (N)."""
-        return m.web_tension_magnitude(self.current(), self.length, self.stretch)
+        return m.web_tension_magnitude(self.current(), self.length, self.stretch, PULL)   # RECOVERED (N)
 
-    def colliders(self):
-        out = []
-        for i in range(len(self.p) - 1):
-            (ax, ay), (bx, by) = self.p[i], self.p[i + 1]
-            if ax > bx:
-                ax, ay, bx, by = bx, by, ax, ay
-            ang = abs(math.degrees(math.atan2(by - ay, bx - ax)))
-            kind = 'platform' if ang <= WALKABLE_DEG else 'anchor'
-            out.append(C.Collider('%d.%d' % (self.id, i), SOURCE, kind, (ax, ay, bx, by), meta={'web': self.id}))
-        return out
+    def closest(self, x, y):
+        """(distance, t along the strand, point) of the closest point to (x, y)."""
+        ax, ay, bx, by = self.a.x, self.a.y, self.b.x, self.b.y
+        ex, ey = bx - ax, by - ay
+        L2 = ex * ex + ey * ey or 1e-9
+        t = max(0.0, min(1.0, ((x - ax) * ex + (y - ay) * ey) / L2))
+        px, py = ax + ex * t, ay + ey * t
+        return math.hypot(px - x, py - y), t, (px, py)
+
+
+def _cross(p1, p2, p3, p4):
+    """Intersection parameters (t on p1p2, u on p3p4) of two segments, or None."""
+    d = (p2[0] - p1[0]) * (p4[1] - p3[1]) - (p2[1] - p1[1]) * (p4[0] - p3[0])
+    if abs(d) < 1e-9:
+        return None
+    t = ((p3[0] - p1[0]) * (p4[1] - p3[1]) - (p3[1] - p1[1]) * (p4[0] - p3[0])) / d
+    u = ((p3[0] - p1[0]) * (p2[1] - p1[1]) - (p3[1] - p1[1]) * (p2[0] - p1[0])) / d
+    return (t, u) if 0.02 < t < 0.98 and 0.02 < u < 0.98 else None
 
 
 class Weaver:
-    """Two-point weave input + the permanent webs."""
+    """Two-point weave input + the web network (nodes and strands)."""
     def __init__(self):
-        self.webs = []
-        self.shot = None            # {'x','y','gh','gv','travelled','stage'} while a weave shot flies (stage 'a'/'b')
-        self.a = None               # End of the first point while the button is held
+        self.nodes = []
+        self.strands = []
+        self.shot = None            # {'x','y','gh','gv','travelled','stage'} while a weave shot flies
+        self.a = None               # Node of the first point while the button is held
+        self._a_on_web = False
         self.was = False
-        self.events = []            # ('made', web) / ('snap', web, reason)
+        self.events = []            # ('made', strand) / ('snap', strand, reason)
 
+    # ------------------------------------------------------------------ network edits
+    def strand_by_key(self, key):
+        if not (isinstance(key, tuple) and key[0] == SOURCE):
+            return None
+        try:
+            sid = int(str(key[1]).lstrip('s'))
+        except ValueError:
+            return None
+        return next((s for s in self.strands if s.id == sid), None)
+
+    def split(self, s, t):
+        """Split strand s at t (0..1) with a new free junction node; returns the node."""
+        x, y = s.a.x + (s.b.x - s.a.x) * t, s.a.y + (s.b.y - s.a.y) * t
+        j = Node(x, y)
+        self.nodes.append(j)
+        self.strands.remove(s)
+        self.strands += [Strand(s.a, j, s.length * t), Strand(j, s.b, s.length * (1 - t))]
+        return j
+
+    def node_at_hit(self, hx, hy, key, world):
+        """A node where a shot hit: a junction on a strand, or a node attached to the surface."""
+        s = self.strand_by_key(key)
+        if s is not None:
+            d, t, _ = s.closest(hx, hy)
+            if t <= 0.02:
+                return s.a, True
+            if t >= 0.98:
+                return s.b, True
+            return self.split(s, t), True
+        n = Node(hx, hy, End(hx, hy, key, world))
+        self.nodes.append(n)
+        return n, False
+
+    def connect(self, a, b):
+        """New strand a-b, joined to every strand it crosses."""
+        if a is b or math.hypot(b.x - a.x, b.y - a.y) < MIN_STRAND:
+            return None
+        pts = []
+        for s in list(self.strands):
+            if s.a in (a, b) or s.b in (a, b):
+                continue
+            hit = _cross((a.x, a.y), (b.x, b.y), (s.a.x, s.a.y), (s.b.x, s.b.y))
+            if hit:
+                pts.append((hit[0], s, hit[1]))
+        chain = [a]
+        for t, s, u in sorted(pts, key=lambda q: q[0]):
+            if s in self.strands:
+                chain.append(self.split(s, u))
+        chain.append(b)
+        made = None
+        for p, q in zip(chain, chain[1:]):
+            made = Strand(p, q)
+            self.strands.append(made)
+        self.events.append(('made', made))
+        while len(self.strands) > MAX_STRANDS:
+            self.strands.pop(0)
+        return made
+
+    def sprout(self, j, exclude):
+        """APPROX: short connector strands from a junction to the nearest other strands (like the game's extra
+        threads when a web is attached onto a web)."""
+        cands = []
+        for s in self.strands:
+            if s.a is j or s.b is j or s in exclude:
+                continue
+            d, t, (px, py) = s.closest(j.x, j.y)
+            if 6.0 < d <= CONNECT_RADIUS and 0.05 < t < 0.95:
+                cands.append((d, s, t))
+        for d, s, t in sorted(cands, key=lambda q: q[0])[:CONNECTORS]:
+            if s in self.strands:
+                k = self.split(s, t)
+                self.connect(j, k)
+
+    # ------------------------------------------------------------------ input
     def _fire(self, sp, aim, stage):
         sx, sy = sp.spinneret()
         d = m.point_direction(sx, sy, aim[0], aim[1])
@@ -180,13 +220,10 @@ class Weaver:
                      'gv': m.lengthdir_y(m.WEB_WEAVE_SPEED, d), 'travelled': 0.0, 'stage': stage}
         sp.shoot_anim = 10
 
-    def _make(self, a, b):
-        web = Web(a, b)
-        if web.length >= 8:
-            self.webs.append(web)
-            self.events.append(('made', web))
-            if len(self.webs) > MAX_WEBS:
-                self.webs.pop(0)
+    def _finish(self, b, b_on_web):
+        a = self.a
+        self.a = None
+        self.connect(a, b)
 
     def step(self, sp, inp, world):
         pressed = inp.weave and not self.was
@@ -196,54 +233,131 @@ class Weaver:
             self._fire(sp, inp.aim, 'a')
         if released:
             if self.a is not None and self.shot is None:
-                self._fire(sp, inp.aim, 'b')                 # second point: where the crosshair is now
+                self._fire(sp, inp.aim, 'b')
             elif self.shot is not None and self.shot['stage'] == 'a':
-                self.shot = None                             # released before the first point was reached
+                self.shot = None
         s = self.shot
         if s is not None:
             nx, ny = s['x'] + s['gh'], s['y'] + s['gv']
             hit = world.raycast(s['x'], s['y'], nx, ny)
             if hit:
-                end = End(hit[0], hit[1], hit[2], world)
+                node, on_web = self.node_at_hit(hit[0], hit[1], hit[2], world)
+                if on_web:                                   # attached onto a web: connector threads branch out
+                    self.sprout(node, set())
                 if s['stage'] == 'a':
-                    self.a = end
+                    self.a, self._a_on_web = node, on_web
                 elif self.a is not None:
-                    self._make(self.a, end)
-                    self.a = None
+                    self._finish(node, on_web)
                 self.shot = None
             else:
                 s['x'], s['y'] = nx, ny
                 s['travelled'] += m.WEB_WEAVE_SPEED
                 if s['travelled'] > m.MAX_WEAVE_DIST:
-                    if s['stage'] == 'b' and self.a is not None:     # nothing in reach: end at the spider
-                        self._make(self.a, self._spider_end(sp, world))
-                        self.a = None
+                    if s['stage'] == 'b' and self.a is not None:
+                        self._finish(self._spider_node(sp, world), False)
                     self.shot = None
-        if self.a is not None and not self.a.update(world):
+        if self.a is not None and not self.a.alive:
             self.a = None
-        # the spider's weight on the strand it stands on
-        if sp.grounded and isinstance(sp.ground_id, tuple) and sp.ground_id[0] == SOURCE:
-            wid = int(str(sp.ground_id[1]).split('.')[0])
-            for w in self.webs:
-                if w.id == wid:
-                    w.load_at(sp.x, sp.y + 11, LOAD * m.GRAVITY_MPS2[1] / m.M_PER_PX)
-                    if sp.land_speed > 0:
-                        w.kick(sp.land_speed)
-        keep = []
-        for w in self.webs:
-            why = w.step(world)
-            if why:
-                self.events.append(('snap', w, why))
-            else:
-                keep.append(w)
-        self.webs = keep
-        world.set_source(SOURCE, [c for w in self.webs for c in w.colliders()])
+        self.simulate(sp, world)
+        world.set_source(SOURCE, self.colliders())
 
-    def _spider_end(self, sp, world):
+    def _spider_node(self, sp, world):
         sx, sy = sp.spinneret()
         if sp.grounded:
-            return End(sx, sp.y + 11, sp.ground_id if isinstance(sp.ground_id, tuple) else None, world)
-        return End(sx, sy)
+            n = Node(sx, sp.y + 11, End(sx, sp.y + 11, sp.ground_id if isinstance(sp.ground_id, tuple) else None,
+                                         world))
+        else:
+            n = Node(sx, sy, End(sx, sy))
+        self.nodes.append(n)
+        return n
+
+    # ------------------------------------------------------------------ physics
+    def simulate(self, sp, world):
+        for n in self.nodes:                                 # attached nodes follow their surface
+            if n.end is not None and not n.end.update(world):
+                n.end = None                                 # surface gone: the node hangs free
+            if n.end is not None:
+                n.x, n.y = n.end.x, n.end.y
+        load = None                                          # the spider's half weight on the strand it walks
+        if sp.grounded and isinstance(sp.ground_id, tuple) and sp.ground_id[0] == SOURCE:
+            st = self.strand_by_key(sp.ground_id)
+            if st is not None:
+                d, t, _ = st.closest(sp.x, sp.y + 11)
+                w = 0.5 * MASS_SPIDER * m.GRAVITY_MPS2[1]       # oPlayer_Step_0 L1159-L1169
+                load = ((st.a, w * (1 - t)), (st.b, w * t))
+        anchor = getattr(sp, 'anchor_end', None)
+        if isinstance(anchor, Node) and sp.forces.get('grapple'):
+            gx, gy = sp.forces['grapple']                    # the grapple pulls the web node toward the spider
+            anchor.fx_ext, anchor.fy_ext = -gx, -gy
+        h = H / SUBSTEPS
+        for _ in range(SUBSTEPS):
+            for n in self.nodes:
+                n.fx = n.fx_ext
+                n.fy = n.fy_ext + NODE_MASS * m.GRAVITY_MPS2[1]
+            if load:
+                for n, f in load:
+                    n.fy += f
+            for s in self.strands:
+                cl = s.current()
+                t = s.tension()
+                if t <= 0 or cl < 1e-6:
+                    continue
+                ux, uy = (s.b.x - s.a.x) / cl, (s.b.y - s.a.y) / cl
+                s.a.fx += t * ux
+                s.a.fy += t * uy
+                s.b.fx -= t * ux
+                s.b.fy -= t * uy
+            damp = 1.0 / (1.0 + h * NODE_DAMPING)            # Box2D linear damping
+            for n in self.nodes:
+                if n.end is not None:
+                    n.vx = n.vy = 0.0
+                    continue
+                n.vx = (n.vx + n.fx / NODE_MASS / m.M_PER_PX * h) * damp
+                n.vy = (n.vy + n.fy / NODE_MASS / m.M_PER_PX * h) * damp
+                n.x += n.vx * h
+                n.y += n.vy * h
+        for n in self.nodes:
+            n.fx_ext = n.fy_ext = 0.0
+        keep = []
+        for s in self.strands:
+            cl = s.current()
+            s.buf = [cl, s.buf[0], s.buf[1]]
+            why = 'jerk' if m.web_should_break(s.buf[0], s.buf[1], s.buf[2]) else \
+                'overstretched' if cl > OVERSTRETCH * s.length + 20 else None
+            if why:
+                self.events.append(('snap', s, why))
+            else:
+                keep.append(s)
+        self.strands = keep
+        used = {id(s.a) for s in self.strands} | {id(s.b) for s in self.strands}
+        for n in self.nodes:
+            if id(n) not in used and n is not self.a:
+                n.alive = False
+        self.nodes = [n for n in self.nodes if n.alive]
+        for n in self.nodes:                                 # free nodes stay inside the room
+            if n.end is None and not world.inside_room(n.x, n.y):
+                w = world.work_of(n.x, n.y)
+                n.x, n.y = min(max(n.x, w[0]), w[2]), min(max(n.y, w[1]), w[3])
+                n.vx = n.vy = 0.0
+
+    def colliders(self):
+        out = []
+        for s in self.strands:
+            ax, ay, bx, by = s.a.x, s.a.y, s.b.x, s.b.y
+            if ax > bx:
+                ax, ay, bx, by = bx, by, ax, ay
+            ang = abs(math.degrees(math.atan2(by - ay, bx - ax)))
+            kind = 'platform' if ang <= WALKABLE_DEG else 'anchor'
+            out.append(C.Collider('s%d' % s.id, SOURCE, kind, (ax, ay, bx, by), meta={'strand': s.id}))
+        return out
+
+    # ------------------------------------------------------------------ drawing helpers
+    @property
+    def webs(self):
+        return self.strands
+
+    def lines(self):
+        return [(s.a.x, s.a.y, s.b.x, s.b.y) for s in self.strands]
 
     def strand(self, sp):
         """Lines being woven right now: [(x1, y1, x2, y2)]."""
@@ -256,7 +370,7 @@ class Weaver:
         return out
 
     def clear(self, world):
-        self.webs = []
+        self.nodes, self.strands = [], []
         self.a = None
         self.shot = None
         world.set_source(SOURCE, [])
