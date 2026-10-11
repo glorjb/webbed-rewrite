@@ -7,8 +7,8 @@ All addresses are valid **only** for this build.
 web mechanics, VFX tables, sound mappings and frame order are recovered from the binary with evidence.
 **Validated against the running original:** free flight with the scripted quadratic air drag, ground-jump
 velocity and head-bump restitution (M3); the level-ground walking force law (M2); the grapple shot's launch and
-flight, attach, release and the free fall after release (W1). **Still unvalidated:** the grapple pull at
-d < ~70 px and the hang, swinging (W2), permanent webs (W3/W5), pulling objects (W4), slopes.
+flight, attach, the grapple pull (blend and close range), release and the free fall after release (W1). **Still
+unvalidated:** swinging (W2), permanent webs (W3/W5), pulling objects (W4), slopes.
 The W1 recordings so far are in `captures_failed` (runner/gate failures, see section 11); their untorn frame
 pairs are valid measurements, but no W1 capture has passed the 5 % torn gate yet.
 Nothing in this document is claimed to be behaviourally faithful until the corresponding capture tests pass.
@@ -24,8 +24,9 @@ Nothing in this document is claimed to be behaviourally faithful until the corre
 | **Grapple shot launch and flight** | **Validated** (W1, 4 launches) | origin = (sx, sy) exactly; (gh, gv) = lengthdir(35, point_direction(sx, sy, crosshair_tx, crosshair_ty)) to float32 precision (L200-L205); per-frame displacement = (gh, gv), \|v\| = 35.000 px/frame. Launch 2 frames after the LMB press (oIO ack latency) |
 | **Grapple attach** | **Validated** (W1, 4 attaches on oWoodSlope_1_2) | on the hit frame: gh = gv = 0, (gx, gy) = hit point, `attached` = `pull_target` = the solid's id, **`retract` = 1 at once** (L445), `slack` 0.75 → 0.6 then ×~0.8 per frame. 3 frames from launch at ~100 px |
 | **Shot node lifetime** | **Validated** (W1) | oWebshotNode (obj 106) is created on the press (L219) and lives while grapple is held, also after attaching; destroyed one frame after release (L213-L215). It sits in the middle of the active instance list (index 1673 of 1798), not at the tail |
-| **Grapple pull, far regime** | **Validated** (11 frame pairs, d 70-87 px, w < 0.01) | implied P median 4.99, max 5.000 = `pull_power`; perpendicular residual RMS 0.0005 N. The scripted air drag also acts while grappling (with drag P reaches 5.000; without 4.981) |
-| **Grapple pull, d < ~70 px; hanging** | **Unresolved** | implied P drifts (w 0.01-0.25: 4.71; 0.25-0.5: 3.88) and the perpendicular residual grows (to ~4.8 N at w > 0.75): the recovered near term or d (bounding-box distance) is not right yet. At d <= 16 the residual force is quantised in 0.5 N steps (unexplained). The spider reels to ~15 px below the anchor and sways ±20 px |
+| **Grapple distance d** | **Measured** (Medium on two details) | `d = distance_to_point(gx, gy)` (L631) is measured from the player's bounding box: sCircle's manual mask (data.win bbox 7..25 × 5..26, origin 16,16 → box (−9, 9, −11, 10)), rotated by `image_angle`, edges rounded (`sim/webbed_model.player_bbox_distance`). Centre distance does not fit. Rotation sense and the exact pixel-rounding rule: Medium (an alternative convention scores 699 vs 677 of 723 pairs on the same data; to be decided on an independent W1 capture) |
+| **Grapple pull, blend regime (d > 16)** | **Validated** on untorn pairs of 064513/064525 (torn-gated sessions) | implied P = 5.000000 ± 0.000003 = `pull_power` across the whole blend (31 pairs, d 16–74 px, w 0–0.82), perpendicular residual 1.5e-5 N: the recovered structure `lerp(lengthdir(P), lengthdir(c) − v − (0, 10 m), w)` is right. The scripted air drag acts while grappling. P measured only for a solid attach with retract set and no input; L667–L677 terms for input direction and weave distance not decoded |
+| **Grapple pull, close range (d ≤ 16) / hanging** | **Validated** (same data) | `F = pull_power · clamp(d/10, 0, 1)` along the web (clamp visible at L661/L671): 646 / 692 pairs within 0.001 N; misses are 1 px box-rounding cases and 3 contact frames with the overhang. The spider hangs where d is a few px and sways ±20 px. `test_grapple_pull_force` checks this on usable W1 captures (none yet) |
 | **Release** | **Validated** (W1, button-up) | on the release frame grapple = 0, attached = −4, retract = 0; webshot_node = −4 one frame later; free fall follows the validated drag model |
 
 ### Confidence levels
@@ -594,3 +595,8 @@ retract key is confirmed; W3 (permanent webs) → `W5_weave_line`, `W5_weave_sna
   - `capture_invalid: 14.5 % / 13.2 % torn` (064513/064525, complete scenarios: shot, attach, hang 8 s, release,
     land). Reads now batch neighbouring RValues; the 5 % gate is unchanged.
   - The run after these fixes was stopped by takeover detection (7 px physical mouse movement), as designed.
+- **New-object detection fixed (2026-10-11).** The active list is ordered by layer; a new instance is inserted at the
+  end of its layer's run (live: new oWeb / oWebNode ids at the end of the "Webs" run, followed by NPC-layer
+  instances). The probe watches the instance after the web run's end (`poll_web_run`, one read per frame) and
+  reports web-layer instances with ids above the largest seen. Offline tests: `tests/test_probe_new_instances.py`.
+  Not yet confirmed live.
