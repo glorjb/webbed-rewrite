@@ -49,6 +49,7 @@ class Input:
         self.hm = 0
         self.jump_pressed = False
         self.down = False             # DESKTOP: hold to drop through one-way platforms
+        self.weave = False            # hold to weave a permanent web (desktop/webs.py)
         self.grapple = False
         self.aim = (0.0, 0.0)
 
@@ -67,8 +68,10 @@ class Leg:
 
 
 class Spider:
-    def __init__(self, world, x=None, y=None):
+    def __init__(self, world, x=None, y=None, weaver=None):
+        from desktop.webs import Weaver
         self.world = world
+        self.weaver = weaver or Weaver()
         sx, sy = world.spawn_point(R)
         self.x = sx if x is None else x
         self.y = sy if y is None else y
@@ -144,7 +147,11 @@ class Spider:
         """All forces of this step (N). Never exclusive: movement input acts while a shot flies and while attached;
         the grapple pull, drag and gravity always act. Returns {name: (fx, fy)} (gravity and drag as m * a)."""
         f = {}
-        if self.grounded:
+        web = self.world.get(self.ground_id) if self.grounded and isinstance(self.ground_id, tuple)             and self.ground_id[0] == 'webs' else None
+        if web is not None:
+            f['webwalk'] = self.webwalk_force(web, inp)
+            f['web_cling'] = (0.0, -MASS * m.GRAVITY_MPS2[1])                    # L1192 (RECOVERED, Medium)
+        elif self.grounded:
             f['walk'] = (m.walk_level_force_n(self.vx / m.ROOM_SPEED, inp.hm), 0.0)   # VALIDATED (level ground)
         elif inp.hm:
             f['air_steer'] = (inp.hm * AIR_CONTROL_N, 0.0)                         # RECOVERED (L1282)
@@ -157,6 +164,23 @@ class Spider:
         f['drag'] = (MASS * dax * m.M_PER_PX, MASS * day * m.M_PER_PX)
         f['gravity'] = (0.0, MASS * m.GRAVITY_MPS2[1])
         return f
+
+    def webwalk_force(self, web, inp):
+        """Web walking (oPlayer_Step_0 L1286, RECOVERED structure): a force of webwalk_force (6 N) toward the
+        velocity error, target webwalk_spd (3 px/step) along the strand in the input direction. APPROX: the force
+        is scaled down when the error is smaller than one step's change (the game's sign checks at L1288/L1291
+        prevent overshoot; their exact form is not decoded)."""
+        g = web.geom
+        L = math.hypot(g[2] - g[0], g[3] - g[1]) or 1.0
+        ux, uy = (g[2] - g[0]) / L, (g[3] - g[1]) / L
+        tvx, tvy = m.WEBWALK_SPD * inp.hm * ux, m.WEBWALK_SPD * inp.hm * uy
+        ex, ey = tvx - self.vx / m.ROOM_SPEED, tvy - self.vy / m.ROOM_SPEED
+        e = math.hypot(ex, ey)
+        if e < 1e-6:
+            return 0.0, 0.0
+        dv_step = m.WEBWALK_FORCE / MASS / m.M_PER_PX / 3600.0        # px/step change per step at full force
+        k = m.WEBWALK_FORCE * min(1.0, e / dv_step)
+        return k * ex / e, k * ey / e
 
     def step(self, inp):
         self.frame += 1
@@ -172,6 +196,7 @@ class Spider:
             self.grounded = False
             self.coyote = 0
         self.update_grapple(inp)
+        self.weaver.step(self, inp, self.world)
         self.forces = self.compose_forces(inp)
         fx = sum(v[0] for v in self.forces.values())
         fy = sum(v[1] for v in self.forces.values())

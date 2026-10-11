@@ -282,5 +282,54 @@ class VisualCheck(unittest.TestCase):
         self.assertEqual([(c.cid, c.geom) for c in kept], [('a', (50.0, 40.0, 150.0, 40.0))])
 
 
+class Weaving(unittest.TestCase):
+    def weave(self, w, sp, aim, frames=20):
+        i = Input()
+        i.weave, i.aim = True, aim
+        settle(sp, i, frames)
+        i.weave = False
+        sp.step(i)
+        return sp.weaver.webs
+
+    def test_weave_between_two_windows_and_follow_the_window(self):
+        w = world(boxes={1: (100, 300, 300, 500), 2: (500, 200, 700, 500)})
+        sp = Spider(w, x=200, y=280)
+        settle(sp, Input())
+        self.assertEqual(sp.ground_id, ('windows', 1))
+        webs = self.weave(w, sp, (500, 250))                      # at the side of window 2
+        self.assertEqual(len(webs), 1)
+        web = webs[0]
+        self.assertEqual((web.a.key, web.b.key), (('windows', 1), ('windows', 2)))
+        self.assertAlmostEqual(web.b.x, 500.0, places=3)
+        w.set_boxes({1: (100, 300, 300, 500), 2: (520, 190, 720, 490)})   # window 2 dragged
+        sp.step(Input())
+        self.assertAlmostEqual(web.b.x, 520.0, places=3)
+        w.set_boxes({1: (100, 300, 300, 500)})                            # window 2 closed: the strand snaps
+        sp.step(Input())
+        self.assertEqual(sp.weaver.webs, [])
+
+    def test_release_before_hit_makes_nothing(self):
+        w = world()
+        sp = Spider(w, x=300, y=489)
+        settle(sp, Input())
+        self.assertEqual(self.weave(w, sp, (300, -100000), frames=1), [])
+
+    def test_walk_along_a_strand(self):
+        w = world()
+        sp = Spider(w, x=400, y=489)
+        from desktop.webs import Web, End
+        sp.weaver.webs.append(Web(End(100, 300), End(700, 300)))
+        sp.weaver.step(sp, Input(), w)
+        sp.x, sp.y, sp.vx, sp.vy = 400, 280, 0, 0
+        settle(sp, Input(), 30)
+        self.assertEqual(sp.ground_id[0], 'webs')
+        self.assertIn('web_cling', sp.forces)
+        i = Input()
+        i.hm = 1
+        settle(sp, i, 60)
+        self.assertAlmostEqual(sp.vx / 60, m.WEBWALK_SPD, delta=0.35)    # webwalk_spd 3 px/step along the strand
+        self.assertEqual(sp.ground_id[0], 'webs')
+
+
 if __name__ == '__main__':
     unittest.main()

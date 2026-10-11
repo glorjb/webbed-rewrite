@@ -7,8 +7,10 @@ areas and on application windows (their top edges are floors, their sides walls)
 
 Global hotkeys (RegisterHotKey; they never reach other programs):
     Ctrl+Alt+C   control mode on/off. In control mode the overlays take keyboard and mouse on every monitor:
-                 A/D or arrows walk, Space/W/Up jump, hold the left/right mouse button (or E, F, Shift) to shoot a
-                 web at the cursor; Esc or Ctrl+Alt+C leaves control mode and clicks reach your windows again.
+                 A/D or arrows walk, Space/W/Up jump, hold the left mouse button (or E, F, Shift) to grapple at the
+                 cursor, hold the right mouse button (or Q) to weave a permanent web (release to fix it where the
+                 spider is), X clears all webs, S/Down drops through a ledge; Esc or Ctrl+Alt+C leaves control
+                 mode and clicks reach your windows again.
     Ctrl+Alt+S   summon: drop the spider at the mouse cursor
     Ctrl+Alt+D   debug view: collision geometry (windows, page elements from the browser bridge, anchors)
     Ctrl+Alt+Q   quit
@@ -46,7 +48,7 @@ WINDOW_REFRESH_MS = 100
 K = QtCore.Qt
 KEYMAP = {K.Key_A: 'left', K.Key_Left: 'left', K.Key_D: 'right', K.Key_Right: 'right', K.Key_Space: 'jump',
           K.Key_W: 'jump', K.Key_Up: 'jump', K.Key_E: 'web', K.Key_F: 'web', K.Key_Shift: 'web',
-          K.Key_S: 'down', K.Key_Down: 'down'}
+          K.Key_S: 'down', K.Key_Down: 'down', K.Key_Q: 'weave', K.Key_X: 'clear_webs'}
 
 
 class Overlay(QtWidgets.QWidget):
@@ -94,12 +96,16 @@ class Overlay(QtWidgets.QWidget):
         return super().nativeEvent(event_type, message)
 
     def mousePressEvent(self, e):
-        if e.button() in (K.LeftButton, K.RightButton):
-            self.appctl.mouse_web = True
+        if e.button() == K.LeftButton:
+            self.appctl.mouse_web = True              # grapple
+        elif e.button() == K.RightButton:
+            self.appctl.mouse_weave = True            # weave a permanent web
 
     def mouseReleaseEvent(self, e):
-        if e.button() in (K.LeftButton, K.RightButton):
+        if e.button() == K.LeftButton:
             self.appctl.mouse_web = False
+        elif e.button() == K.RightButton:
+            self.appctl.mouse_weave = False
 
     def keyPressEvent(self, e):
         self.appctl.key(e, True)
@@ -129,6 +135,10 @@ class App:
         names = list(SP.SKIN0.values())
         self.spr = SP.load_sprites(assets, names, QtGui.QPixmap)
         self.k = {key: self.spr[n] for key, n in SP.SKIN0.items()}
+        try:                                          # web node sprite drawn at strand ends (draw_spider uses sWebNode)
+            self.node = SP.load_sprites(assets, ['sWebNode'], QtGui.QPixmap)['sWebNode']
+        except (KeyError, FileNotFoundError):
+            self.node = None
         self.mons = WE.monitors()
         self.overlays = []
         by_name = {s.name(): s for s in qapp.screens()}
@@ -141,6 +151,7 @@ class App:
         self.spider = Spider(self.world)
         self.controls = False
         self.mouse_web = False
+        self.mouse_weave = False
         self.held = set()
         self.jump_latch = False
         self.last_t = time.perf_counter()
@@ -200,6 +211,8 @@ class App:
 
     def visual_filter(self, source, cols):
         """World hook: page / app edges count only where the screen shows an edge (desktop/vision.py)."""
+        if source == 'webs':                          # our own strands are drawn on the overlay, not on screen
+            return cols
         kept, cands = VIS.filter_colliders(cols, self.vision, self.K)
         self.vision_cands[source] = cands
         return kept
@@ -261,7 +274,7 @@ class App:
             self.update_all()
         elif what == 'summon':
             c = self.cursor_game()
-            self.spider = Spider(self.world, x=c[0], y=c[1])
+            self.spider = Spider(self.world, x=c[0], y=c[1], weaver=self.spider.weaver)
             self.update_all()
 
     def set_controls(self, on):
@@ -280,6 +293,7 @@ class App:
         else:
             self.held.clear()
             self.mouse_web = False
+            self.mouse_weave = False
         self.update_all()
         print('control mode', 'ON (keyboard + mouse: click/hold = web, Ctrl+Alt+C or Esc to leave)' if on else 'OFF',
               '- spider at (%.0f, %.0f) game px, %s' % (self.spider.x, self.spider.y, self.spider.state()), flush=True)
@@ -330,6 +344,10 @@ class App:
             self.jump_latch = j
             inp.grapple = 'web' in self.held or self.mouse_web
             inp.down = 'down' in self.held
+            inp.weave = 'weave' in self.held or self.mouse_weave
+            if 'clear_webs' in self.held:
+                self.spider.weaver.clear(self.world)
+                self.update_all()
         docs = {h: r['doc'] for h, r in self.uia.snapshot().items() if r.get('doc')}
         if self.browser.update(self.tops, self.viewports, docs):
             self.rebuild_windows()
@@ -340,6 +358,15 @@ class App:
             self.acc -= 1 / 60
             stepped = True
         if stepped:
+            wv = self.spider.weaver
+            sig = tuple((w.id, round(w.a.x), round(w.a.y), round(w.b.x), round(w.b.y)) for w in wv.webs)
+            if sig != getattr(self, '_web_sig', None) or wv.events:      # strands changed: repaint everywhere
+                self._web_sig = sig
+                for ev in wv.events:
+                    if ev[0] == 'snap':
+                        print('web snapped (%s)' % ev[2], flush=True)
+                wv.events = []
+                self.update_all()
             r = self.scene_rect()
             u = r.united(self.dirty) if self.dirty is not None else r
             self.dirty = r
@@ -366,7 +393,8 @@ class App:
         pad = LEGSPAN + 26
         r = QtCore.QRectF((sp.x - pad) * S, (sp.y - pad - (14 if self.controls else 0)) * S, 2 * pad * S,
                           (2 * pad + (14 if self.controls else 0)) * S)
-        for pt in ((sp.shot['x'], sp.shot['y']) if sp.shot else None, sp.anchor):
+        st = sp.weaver.strand(sp)
+        for pt in ((sp.shot['x'], sp.shot['y']) if sp.shot else None, sp.anchor, (st[2], st[3]) if st else None):
             if pt:
                 r = r.united(QtCore.QRectF(min(sp.x, pt[0]) * S - 8, min(sp.y, pt[1]) * S - 8,
                                            abs(pt[0] - sp.x) * S + 16, abs(pt[1] - sp.y) * S + 16))
@@ -425,6 +453,18 @@ class App:
         sp, S, k = self.spider, self.K, self.k
         if self.debug_boxes:
             self.paint_debug(p)
+        pen = QtGui.QPen(QtGui.QColor(255, 255, 255, int(255 * 0.95)), max(1.0, S * 0.75))   # web_colour / web_alpha
+        p.setPen(pen)
+        for w in sp.weaver.webs:
+            p.drawLine(QtCore.QPointF(w.a.x * S, w.a.y * S), QtCore.QPointF(w.b.x * S, w.b.y * S))
+        if self.node is not None:
+            for w in sp.weaver.webs:
+                for e in (w.a, w.b):
+                    self.draw(p, self.node, 0, e.x, e.y)
+        st = sp.weaver.strand(sp)
+        if st:
+            p.setPen(pen)
+            p.drawLine(QtCore.QPointF(st[0] * S, st[1] * S), QtCore.QPointF(st[2] * S, st[3] * S))
         end = sp.anchor or ((sp.shot['x'], sp.shot['y']) if sp.shot else None)
         if end:                                       # web_colour white, web_alpha 0.95 (RECOVERED); width APPROX
             sx, sy = sp.spinneret()
@@ -459,7 +499,7 @@ class App:
             p.setFont(f)
             rect = QtCore.QRectF((sp.x - 120) * S, (sp.y - LEGSPAN - 30) * S, 240 * S, 14 * S)
             p.fillRect(rect.adjusted(40 * S, 0, -40 * S, 0), QtGui.QColor(0, 0, 0, 120))
-            p.drawText(rect, K.AlignCenter, 'A/D walk  Space jump  click/hold web  Esc done')
+            p.drawText(rect, K.AlignCenter, 'A/D walk  Space jump  L-click grapple  R-click weave  X clear  Esc')
 
 
 def main(argv=None):

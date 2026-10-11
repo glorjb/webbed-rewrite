@@ -15,6 +15,9 @@ import math
 import time
 
 
+SKIN = 0.5            # px: a circle resting this close to a one-way platform still stands on it
+
+
 def clamp(v, lo, hi):
     return lo if v < lo else hi if v > hi else v
 
@@ -241,7 +244,7 @@ def resolve_circle(sp, r, cands, inside, prev, drop_through=False):
             nx, ny = ey / L, -ex / L                     # upward normal (x1 < x2, y down)
             s_now = (sp.x - x1) * nx + (sp.y - y1) * ny
             s_prev = (prev[0] - x1) * nx + (prev[1] - y1) * ny
-            if s_now >= r or s_prev < r - 6:             # not touching, or came from below / the side
+            if s_now >= r + SKIN or s_prev < r - 6:      # not touching, or came from below / the side
                 continue
             u = ((sp.x - x1) * ex + (sp.y - y1) * ey) / (L * L)
             if u < 0 or u > 1:                           # past an end: only the end point (rounded edge)
@@ -256,6 +259,7 @@ def resolve_circle(sp, r, cands, inside, prev, drop_through=False):
                 continue
             if (sp.vx * nx + sp.vy * ny) > 0 and s_now > 0:
                 continue
-            sp.x += nx * (r - s_now)
-            sp.y += ny * (r - s_now)
-            sp.contact(nx, ny, c.key)
+            if s_now < r:
+                sp.x += nx * (r - s_now)
+                sp.y += ny * (r - s_now)
+            sp.contact(nx, ny, c.key)                    # resting within SKIN still counts as standing on it
