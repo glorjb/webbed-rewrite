@@ -108,6 +108,7 @@ class Runner:
         self.state_profile = self._load_state_profile()
         self.last_game_state = None
         self.aim_profile = self._load_aim_profile()
+        self._register_aim_vars(self.aim_profile)
 
     # ---------------------------------------------------------------- frame loop
     def frame(self, writer=None, marker=0):
@@ -286,6 +287,16 @@ class Runner:
         except (OSError, ValueError):
             return None
         return prof if prof.get('kind') == 'instance_var' and prof.get('open_values') else None
+
+    def _register_aim_vars(self, prof):
+        """The aim profile names variables found by a FULL instance read (-AimScan). Scenarios read them from
+        per-frame fast-lane rows, which contain only registered variables: register them before any frame is used
+        (live 2026-10-11: W1 failed 'player.aimx is not readable now' because this step was missing)."""
+        if not prof:
+            return []
+        names = list(prof.get('pair') or prof.get('feedback_pair') or [])
+        reg = getattr(self.p, 'require_vars', None)
+        return reg(names) if (names and reg) else []
 
     def _load_aim_profile(self):
         """Verified aim profile from -AimScan: 'relative' (locked cursor, delta impulses) or absolute feedback."""
@@ -751,6 +762,7 @@ class Runner:
             with open(self.cfg.aim_profile_file, 'w') as f:
                 json.dump(prof, f, indent=1)
             self.aim_profile = prof
+            self._register_aim_vars(prof)
         self.d.disarm()
         return analysis
 

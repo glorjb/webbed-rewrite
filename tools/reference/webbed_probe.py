@@ -69,15 +69,8 @@ OBJ = {'oPlayer': 94, 'oIO': 68, 'oWeb': 107, 'oWebNode': 101, 'oWebNode_phantom
 NODE_OBJS = (OBJ['oWebNode'], OBJ['oWebNode_phantom'], OBJ['oWebshotNode'])
 SKATE_OBJS = (OBJ['oSkateboard'], OBJ['oGiantSkateboard'])
 # fast lane: state needed to classify every frame (support, webs, water, skateboard, jump)
-PLAYER_VARS = ['ground', 'webwalk', 'attached', 'grapple', 'weave', 'retract', 'in_water', 'riding_skateboard',
-               'jump_allowed', 'jump_buffered', 'landed', 'freefall', 'slipping', 'ground_angle', 'foot_mode',
-               'locked', 'parachute', 'webshot_node', 'pull_target', 'tilt',
-               # web shot / grapple state (oPlayer_Step_0 L183-L260, L624-L729, L912-L916)
-               'gx', 'gy', 'gh', 'gv', 'sx', 'sy', 'ox', 'oy', 'odir', 'odist', 'adir', 'adist', 'slack',
-               'webshot_timer', 'weave_base', 'crosshair_tx', 'crosshair_ty', 'platform_target']
-IO_VARS = ['hm', 'vm', 'mvdir', 'jmp', 'jmp_held', 'grapple', 'grapple_pressed', 'grapple_released', 'weave',
-           'weave_pressed', 'weave_released', 'retract', 'mouse_1', 'mouse_1_pressed', 'mouse_1_released',
-           'interact', 'interact_held', 'aimx', 'aimy', 'mvmag']
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # works under python -I as well
+from probe_vars import PLAYER_VARS, IO_VARS  # noqa: E402  (fast-lane variable lists, shared with the mock)
 WEB_VARS = ['o', 'a', 'ox', 'oy', 'ax', 'ay', 'odist', 'odir', 'adist', 'adir', 'dir', 'length', 'current_length',
             'last_length', 'length_buffer_1', 'length_buffer_2', 'length_buffer_3', 'slack', 'slack_v',
             'avg_slack_v', 'stretch', 'pull_power', 'breakable', 'anchored', 'snap_threshold',
@@ -313,6 +306,8 @@ class Recorder:
         self.sweep = None         # slow-lane generator
         self.scale = None
         self.player_xy = (0.0, 0.0)
+        self.player_vars = list(PLAYER_VARS)   # fast-lane variable lists (extend with require())
+        self.io_vars = list(IO_VARS)
         self.tail = None           # last active instance seen
         self.count = None
         self.recent = {}           # ptr -> expiry frame (new webs / nodes / web shots)
@@ -337,6 +332,13 @@ class Recorder:
         self.webs, self.nodes = webs, nodes
         self.room = self.g.room_ptr()
         self.focus = []
+
+    def require(self, scope, names):
+        """Add variables to the fast lane (scope 'player' or 'io'); returns the names actually added."""
+        lst = {'player': self.player_vars, 'io': self.io_vars}[scope]
+        added = [n for n in names if n not in lst]
+        lst.extend(added)
+        return added
 
     def poll_new_instances(self, frame):
         """New instances are appended at the tail of the room's active list: read (last, count) and walk
@@ -388,10 +390,10 @@ class Recorder:
             c = g.core(self.player)
             if c and c['obj'] == OBJ['oPlayer']:
                 row['player'] = {'id': c['id'], 'xy': [c['x'], c['y']], 'image_angle': c['image_angle'],
-                                 'body': g.body(c['phys'], self.scale), 'vars': g.vars(self.player, PLAYER_VARS)}
+                                 'body': g.body(c['phys'], self.scale), 'vars': g.vars(self.player, self.player_vars)}
                 self.player_xy = (c['x'], c['y'])
         if self.io:
-            row['io'] = g.vars(self.io, IO_VARS)
+            row['io'] = g.vars(self.io, self.io_vars)
         for s in self.skates:
             c = g.core(s)
             if c and c['obj'] in SKATE_OBJS:

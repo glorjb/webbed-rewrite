@@ -342,8 +342,46 @@ class MockRun(unittest.TestCase):
         g, d, r = self.make(mouse_relative=True, cursor_recenters=True)
         r.aim_profile = {'mode': 'relative', 'method': 'rel', 'pair': ['io.mx', 'io.my'], 'kind': 'point',
                          'gain': [[0.75, 0.0], [0.0, 0.75]], 'lag_frames': 1}
+        r._register_aim_vars(r.aim_profile)                 # what Runner.__init__ does for a loaded profile
         res = self.run_ids(r, ['W1_attach_hang'])[0]
         self.assertEqual(res['status'], 'pass', res.get('failure'))
+
+    # ------------------------------------------------------------------ live failure 7: aim pair not in the fast lane
+    def _forget_fast_player_aim(self, g):
+        """The probe's fast-lane whitelist as it was on 2026-10-11: no player.aimx / player.aimy."""
+        g._fast_player().difference_update({'aimx', 'aimy'})
+
+    def test_aim_pair_outside_the_fast_lane_fails_before_firing(self):
+        """Live 2026-10-11 (runs 061824/061843/061906): -AimScan found player.aimx/aimy through the full
+        variable walk, but the per-frame rows W1 reads did not carry them -> 'player.aimx is not readable now'.
+        Without registration the controller must still refuse to fire, and say why."""
+        g, d, r = self.make(retries=0, mouse_relative=True, cursor_recenters=True)
+        self._forget_fast_player_aim(g)
+        r.aim_profile = {'mode': 'relative', 'method': 'abs', 'pair': ['player.aimx', 'player.aimy'],
+                         'kind': 'point', 'gain': [[0.75, 0.0], [0.0, 0.75]], 'lag_frames': 2}
+        res = self.run_ids(r, ['W1_attach_hang'])[0]
+        self.assertIn('aimx', g.all_vars('player'))         # the full walk (AimScan's view) does see it
+        self.assertEqual(res['failure']['kind'], 'aim_failed')
+        self.assertIn('not in the per-frame rows', res['failure']['msg'])
+        self.assertFalse([e for e in d.events if e[1] == 'LMB'])
+
+    def test_aim_scan_registers_its_pair_with_the_fast_lane(self):
+        """The fix: the pair AimScan picked (or a saved profile names) is added to the per-frame reads, so W1
+        reads the same variable AimScan verified."""
+        g, d, r = self.make(mouse_relative=True, cursor_recenters=True, crosshair_static=True)
+        self._forget_fast_player_aim(g)
+        an = r.aim_scan(os.path.join(self.tmp, 'scan'))
+        self.assertEqual(an['relative_profile']['pair'], ['player.aimx', 'player.aimy'])
+        self.assertTrue({'aimx', 'aimy'} <= g._fast_player())
+        res = self.run_ids(r, ['W1_attach_hang'])[0]
+        self.assertEqual(res['status'], 'pass', res.get('failure'))
+        s = cap.Session(os.path.join(self.root, res['session']))
+        self.assertTrue(all('aimx' in (f['player'].get('vars') or {}) for f in s.frames if f.get('player')))
+        # a later run loading the saved profile registers it too
+        g2, d2, r2 = self.make(mouse_relative=True, cursor_recenters=True, crosshair_static=True)
+        self._forget_fast_player_aim(g2)
+        r2.aim_profile = r.aim_profile
+        self.assertEqual(r2._register_aim_vars(r2.aim_profile), ['player.aimx', 'player.aimy'])
 
     def test_relative_only_aim_fails_cleanly_before_recording(self):
         """Absolute-cursor game whose aim ignores the absolute position: sighting rays are parallel."""

@@ -306,9 +306,15 @@ class RelativeAim:
         vals = []
         for full in self.p['pair']:
             scope, name = full.split('.', 1)
-            v = (S.pvars(ctx.row) if scope == 'player' else S.io(ctx.row)).get(name)
-            if not isinstance(v, (int, float)) or isinstance(v, bool):
-                raise ScenarioFailure('aim_failed', 'relative aim variable %s is not readable now' % full)
+            src = S.pvars(ctx.row) if scope == 'player' else S.io(ctx.row)
+            if name not in src:
+                raise ScenarioFailure('aim_failed', 'relative aim variable %s is not in the per-frame rows (the fast '
+                                      'lane does not read it: not registered with require_vars, or the instance '
+                                      'lacks it)' % full)
+            v = src[name]
+            if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v):
+                raise ScenarioFailure('aim_failed', 'relative aim variable %s is not readable now (value %r)'
+                                      % (full, v))
             vals.append(v)
         return vals
 

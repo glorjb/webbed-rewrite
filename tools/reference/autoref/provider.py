@@ -132,6 +132,16 @@ class LiveProvider:
             elif item[0] == 'sweep_done' and writer is not None:
                 writer.sweep_done()
 
+    def require_vars(self, full_names):
+        """Make the per-frame fast lane read extra variables ('player.x' / 'io.x'), e.g. the aim pair that
+        -AimScan found with a full-instance read. Without this they are absent from rows. Returns names added."""
+        added = []
+        for full in full_names:
+            scope, name = full.split('.', 1)
+            if scope in ('player', 'io'):
+                added += ['%s.%s' % (scope, n) for n in self.rec.require(scope, [name])]
+        return added
+
     def all_vars(self, which):
         """EVERY numeric instance variable of the player ('player') or the input object ('io'), by name."""
         return self.instance_vars(self.rec.player if which == 'player' else self.rec.io)

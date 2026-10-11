@@ -19,6 +19,8 @@ from .provider import GameLost
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'sim'))
 import webbed_model as wm   # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+from probe_vars import IO_VARS, PLAYER_VARS  # noqa: E402  (the live fast lane's variable lists)
 
 R = wm.PLAYER_RADIUS_PX
 H = 1.0 / wm.ROOM_SPEED
@@ -181,13 +183,35 @@ class MockGame:
     def room_name(self, idx):
         return 'room_Hub(mock)'
 
+    def _fast_player(self):
+        if not hasattr(self, '_fast_player_vars'):
+            self._fast_player_vars = set(PLAYER_VARS)
+        return self._fast_player_vars
+
+    def _fast_io(self):
+        if not hasattr(self, '_fast_io_vars'):
+            self._fast_io_vars = set(IO_VARS)
+        return self._fast_io_vars
+
+    def require_vars(self, full_names):
+        """Register 'player.x' / 'io.x' with the fast lane (LiveProvider.require_vars); returns names added."""
+        added = []
+        for full in full_names:
+            scope, name = full.split('.', 1)
+            target = self._fast_player() if scope == 'player' else self._fast_io() if scope == 'io' else None
+            if target is not None and name not in target:
+                target.add(name)
+                added.append(full)
+        return added
+
     def all_vars(self, which):
         pending = self.new_events                     # _row consumes pending new-instance events: keep them
         row, _ = self._row(None, 0)
         self.new_events = pending
         if which == 'io':
-            return {k: v for k, v in (row['io'] or {}).items() if isinstance(v, (int, float))}
-        v = dict(((row['player'] or {}).get('vars')) or {})
+            full_io = getattr(self, '_full_io', None) or row['io'] or {}
+            return {k: v for k, v in full_io.items() if isinstance(v, (int, float))}
+        v = dict(getattr(self, '_full_player_vars', None) or ((row['player'] or {}).get('vars')) or {})
         v.update(mock_unrelated_counter=self.index % 7, mock_constant=3.0)
         return {k: x for k, x in v.items() if isinstance(x, (int, float))}
 
@@ -444,6 +468,9 @@ class MockGame:
                'shot_missing': 0, 'torn': int(bool(self.torn_every) and self.index % self.torn_every == 0),
                'frame_start': self.counter * 16667, 'fast_ms': 0.4}
         self.new_events = []
+        if row['io']:                                  # live io rows carry fast-lane io vars only
+            self._full_io = dict(row['io'])
+            row['io'] = {k: x for k, x in row['io'].items() if k in self._fast_io()}
         if has_player:
             ctx, cty = getattr(self, 'aim_point', self._room(640, 360))
             if self.mouse_relative:
@@ -464,6 +491,11 @@ class MockGame:
                  'gx': self.shot_vars['gx'], 'gy': self.shot_vars['gy'], 'sx': self.shot_vars['sx'],
                  'sy': self.shot_vars['sy'], 'gh': self.shot_vars['gh'], 'gv': self.shot_vars['gv']}
             v.update(v_rel)
+            # Like the live probe: rows carry only fast-lane variables (probe_vars + require_vars()); a full
+            # instance read (all_vars) still sees everything.
+            self._full_player_vars = dict(v)
+            keep = self._fast_player()
+            v = {k: x for k, x in v.items() if k in keep}
             row['player'] = {'id': self.pid, 'xy': [self.x, self.y], 'image_angle': 0.0, 'vars': v,
                              'body': {'pos_m': [self.x * sc, self.y * sc], 'vel_mps': [self.vx * sc, self.vy * sc],
                                       'angle_rad': 0.0, 'angvel_rps': 0.0, 'pos_px': [self.x, self.y],
