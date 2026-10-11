@@ -346,6 +346,21 @@ class MockRun(unittest.TestCase):
         res = self.run_ids(r, ['W1_attach_hang'])[0]
         self.assertEqual(res['status'], 'pass', res.get('failure'))
 
+    # ------------------------------------------------------------------ live failure 8: shot node outlives the flight
+    def test_shot_node_alive_while_attached_is_not_a_flying_shot(self):
+        """Live 2026-10-11 (W1_attach_hang_20261011-064034/-064038): the shot attached after 3 frames, but
+        webshot_node keeps its id while grapple is held (L212-219), so 'webshot_node set' timed out as
+        'web shot still flying'. In flight = node exists, not attached, gh/gv not zero."""
+        g, d, r = self.make(retries=0)
+        res = self.run_ids(r, ['W1_attach_hang'])[0]
+        self.assertEqual(res['status'], 'pass', res.get('failure'))
+        s = cap.Session(os.path.join(self.root, res['session']))
+        hanging = [f for f in s.frames if f.get('player') and S.is_set(f['player']['vars'].get('attached'))]
+        self.assertTrue(hanging)
+        self.assertTrue(all(S.is_set(f['player']['vars'].get('webshot_node')) for f in hanging
+                            if f['io'].get('grapple')))           # the node is still there while hanging
+        self.assertFalse([f for f in hanging if S.live_shot(f)])
+
     # ------------------------------------------------------------------ live failure 7: aim pair not in the fast lane
     def _forget_fast_player_aim(self, g):
         """The probe's fast-lane whitelist as it was on 2026-10-11: no player.aimx / player.aimy."""

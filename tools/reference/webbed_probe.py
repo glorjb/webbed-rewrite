@@ -312,6 +312,10 @@ class Recorder:
         self.count = None
         self.recent = {}           # ptr -> expiry frame (new webs / nodes / web shots)
         self.new_events = []
+        self.want_ids = set()      # instance ids the fast lane saw referenced but could not find (shot node)
+        self.locate_events = []    # where such instances sat in the active list (tail-tracking diagnostic)
+        self.frame = None
+        self.swept_once = False
 
     # -- discovery (full walk; also run when cached pointers become invalid)
     def rediscover(self):
@@ -420,6 +424,11 @@ class Recorder:
         ws = (row['player'] or {}).get('vars', {}).get('webshot_node')
         row['shot_missing'] = int(isinstance(ws, (int, float)) and ws not in (-4, None)
                                   and not any(sh['id'] == int(ws) for sh in row['shots']))
+        if row['shot_missing']:
+            self.want_ids.add(int(ws))          # the slow lane looks it up by id (live W1 2026-10-11: tail missed it)
+        self.frame = frame
+        if self.locate_events:
+            row['located'], self.locate_events = self.locate_events, []
         for wp in list(self.focus):
             if not self.valid(wp, OBJ['oWeb']):
                 self.focus.remove(wp)
@@ -445,7 +454,17 @@ class Recorder:
             t_start = time.perf_counter()
             webs, nodes, n = {}, {}, 0
             player, io, skates = None, None, []
+            room = self.g.room_ptr()
+            lst = self.g.m.raw(room + ROOM_FIRST_ACTIVE, 12) if room else None
             for p, c in self.g.walk():
+                if c['id'] in self.want_ids:
+                    self.want_ids.discard(c['id'])
+                    if c['obj'] in (OBJ['oWeb'],) + NODE_OBJS + SKATE_OBJS:
+                        self.recent[p] = (self.frame or 0) + RECENT_FRAMES
+                    first, last, cnt = struct.unpack('<IIi', lst) if lst else (None, None, None)
+                    self.locate_events.append({'frame': self.frame, 'id': c['id'], 'obj': c['obj'], 'index': n,
+                                               'count': cnt, 'is_first': p == first, 'is_last': p == last,
+                                               'next_is_null': not c['next']})
                 if c['obj'] == OBJ['oWeb']:
                     webs[c['id']] = p
                 elif c['obj'] in NODE_OBJS:

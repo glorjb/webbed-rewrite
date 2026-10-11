@@ -164,6 +164,8 @@ class MockGame:
         self.history = []                   # held-key snapshots per frame
         self.prev_io = {}
         self.shot = None                    # dict(id, x, y, gh, gv, travelled, kind)
+        self.node = None                    # the oWebshotNode: lives while grapple/weave is held, also after the
+                                            # shot stopped (oPlayer_Step_0 L212-219; live W1 2026-10-11 064034)
         self.anchor = None                  # (x, y, rope_len)
         self.toggle_attached = False
         self.webs = []                      # permanent webs: dict(id, ox, oy, ax, ay, length)
@@ -358,6 +360,9 @@ class MockGame:
                 self.shot = {'id': self._new(OBJ_WEBSHOT), 'x': self.x, 'y': self.y, 'gh': 35 * (tx - self.x) / d,
                              'gv': 35 * (ty - self.y) / d, 'travelled': 0.0, 'kind': kind}
                 self.shot_vars.update(gh=self.shot['gh'], gv=self.shot['gv'], sx=self.x, sy=self.y)
+                self.node = {'id': self.shot['id'], 'kind': kind, 'x': self.x, 'y': self.y}
+        if self.node and not io.get(self.node['kind']):
+            self.node = None                                       # L213-215: destroyed on release
         if self.shot and not io.get(self.shot['kind']):
             self.shot = None
         if self.shot:
@@ -379,10 +384,12 @@ class MockGame:
             elif self.wall_x is not None and s['x'] >= self.wall_x:
                 t = (self.wall_x - x0) / s['gh'] if s['gh'] else 0.0
                 hit = (self.wall_x, y0 + t * s['gv'])
+            self.node.update(x=s['x'], y=s['y'])
             if s['travelled'] > wm.MAX_GDIST:
-                self.shot = None
+                self.shot = self.node = None
             elif hit:
                 self.shot_vars.update(gx=hit[0], gy=hit[1])
+                self.node.update(x=hit[0], y=hit[1])
                 if self.gh_reset_on_attach:
                     self.shot_vars.update(gh=0.0, gv=0.0)
                 if s['kind'] == 'grapple':
@@ -482,7 +489,7 @@ class MockGame:
                 self.cross0 = self.cross0 or (ctx, cty)
                 ctx, cty = self.cross0
             g = self._grounded() and self.anchor is None
-            s = self.shot
+            s = self.node
             v = {'ground': 9001 if g else NOONE, 'webwalk': NOONE,
                  'attached': 7001 if self.anchor else NOONE, 'grapple': 1 if self.anchor else 0,
                  'weave': (row['io'] or {}).get('weave', 0), 'retract': 0,
@@ -501,8 +508,10 @@ class MockGame:
                                       'angle_rad': 0.0, 'angvel_rps': 0.0, 'pos_px': [self.x, self.y],
                                       'vel_pxps': [self.vx + self._jit(), self.vy]}}
             if s:
+                fly = self.shot or {'gh': 0.0, 'gv': 0.0}
                 row['shots'].append({'id': s['id'], 'obj': OBJ_WEBSHOT, 'xy': [s['x'], s['y']], 'image_angle': 0.0,
-                                     'body': {'pos_px': [s['x'], s['y']], 'vel_pxps': [s['gh'] * 60, s['gv'] * 60]}})
+                                     'body': {'pos_px': [s['x'], s['y']],
+                                              'vel_pxps': [fly['gh'] * 60, fly['gv'] * 60]}})
         focus = []
         for w in self.webs:
             cl = math.hypot(w['ax'] - w['ox'], w['ay'] - w['oy'])

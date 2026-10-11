@@ -56,9 +56,23 @@ def speed_pxps(row):
     return math.hypot(*b['vel_pxps']) if b else float('nan')
 
 
-def live_shot(row):
-    """A web-shot projectile exists (captured shot body, or the player's webshot_node is set)."""
+def shot_node(row):
+    """The oWebshotNode exists (captured shot body, or the player's webshot_node is set). It is created on the
+    grapple/weave press and destroyed only on release (oPlayer_Step_0 L212-219), so it also exists while the
+    spider hangs on the attached shot: existence alone does NOT mean the shot is still flying."""
     return bool(row.get('shots')) or is_set(pvars(row).get('webshot_node'))
+
+
+def live_shot(row):
+    """The web shot is in FLIGHT: its node exists, it has not attached, and its velocity gh/gv is not zero.
+    Live W1 2026-10-11 (capture W1_attach_hang_20261011-064034): on the attach frame gh = gv = 0 and `attached` /
+    `pull_target` are set while webshot_node keeps its id."""
+    if not shot_node(row):
+        return False
+    v = pvars(row)
+    if is_set(v.get('attached')):
+        return False
+    return not (v.get('gh') == 0 and v.get('gv') == 0)
 
 
 def new_webs(row):
@@ -112,7 +126,7 @@ def readiness(row, need_support='ground'):
         r.append('player is riding a skateboard')
     if v.get('parachute'):
         r.append('parachute is open')
-    if live_shot(row) or v.get('grapple') or v.get('weave') or v.get('retract') or is_set(v.get('attached')):
+    if shot_node(row) or v.get('grapple') or v.get('weave') or v.get('retract') or is_set(v.get('attached')):
         r.append('a web shot / grapple / weave is active')
     s = support(row)
     if need_support == 'any' and s is None:
