@@ -1,0 +1,133 @@
+"""Read-only view of the Windows desktop: monitors and visible top-level application windows, in PHYSICAL pixels
+(the process must be per-monitor DPI aware; Qt 6 sets per-monitor v2 before any window exists).
+
+No window is ever modified; only GetWindowRect-style queries (EnumWindows, DwmGetWindowAttribute, GetMonitorInfo).
+"""
+import ctypes
+from ctypes import wintypes
+
+user32 = ctypes.windll.user32
+dwmapi = ctypes.windll.dwmapi
+
+DWMWA_EXTENDED_FRAME_BOUNDS = 9
+DWMWA_CLOAKED = 14
+GWL_STYLE, GWL_EXSTYLE = -16, -20
+WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT = 0x80, 0x08000000, 0x20
+WS_CHILD = 0x40000000
+IGNORED_CLASSES = {'Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd', 'Windows.UI.Core.CoreWindow',
+                   'NotifyIconOverflowWindow', 'TopLevelWindowForOverflowXamlIsland', 'XamlExplorerHostIslandWindow',
+                   'ApplicationManager_ImmersiveShellWindow', 'Shell_InputSwitchTopLevelWindow'}
+MIN_SIZE = 60          # physical px; smaller windows (tooltips, popups) are ignored
+
+user32.GetWindowLongW.restype = ctypes.c_long
+EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+MonitorEnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(wintypes.RECT),
+                                     wintypes.LPARAM)
+
+
+class MONITORINFOEXW(ctypes.Structure):
+    _fields_ = [('cbSize', wintypes.DWORD), ('rcMonitor', wintypes.RECT), ('rcWork', wintypes.RECT),
+                ('dwFlags', wintypes.DWORD), ('szDevice', wintypes.WCHAR * 32)]
+
+
+def _rect(r):
+    return (r.left, r.top, r.right, r.bottom)
+
+
+def monitors():
+    """[{'device', 'rect', 'work', 'primary'}] in physical pixels."""
+    out = []
+
+    def cb(hmon, hdc, lprc, lp):
+        mi = MONITORINFOEXW()
+        mi.cbSize = ctypes.sizeof(MONITORINFOEXW)
+        if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            out.append({'device': mi.szDevice, 'rect': _rect(mi.rcMonitor), 'work': _rect(mi.rcWork),
+                        'primary': bool(mi.dwFlags & 1)})
+        return True
+    user32.EnumDisplayMonitors(None, None, MonitorEnumProc(cb), 0)
+    return out
+
+
+def _frame(hwnd):
+    r = wintypes.RECT()
+    if dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, ctypes.byref(r), ctypes.sizeof(r)) == 0:
+        return _rect(r)
+    if user32.GetWindowRect(hwnd, ctypes.byref(r)):
+        return _rect(r)
+    return None
+
+
+def _cloaked(hwnd):
+    v = ctypes.c_int(0)
+    dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(v), ctypes.sizeof(v))
+    return v.value != 0
+
+
+def _class(hwnd):
+    buf = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, buf, 256)
+    return buf.value
+
+
+def _title(hwnd):
+    n = user32.GetWindowTextLengthW(hwnd)
+    buf = ctypes.create_unicode_buffer(n + 1)
+    user32.GetWindowTextW(hwnd, buf, n + 1)
+    return buf.value
+
+
+def windows(exclude=(), mons=None):
+    """Visible application windows in z-order (topmost first): [{'hwnd', 'rect', 'title', 'class'}], physical px.
+    Skips: invisible, minimised, maximised, cloaked (other virtual desktops, suspended UWP), tool windows,
+    shell/desktop windows, tiny windows, windows covering a whole monitor work area (fullscreen apps), and every
+    window below a maximised / fullscreen window on the same monitor (hidden from view)."""
+    mons = mons if mons is not None else monitors()
+    works = [m['work'] for m in mons]
+    covered = []          # work areas hidden by a maximised / fullscreen window higher in the z-order
+    out = []
+
+    def on_covered(r):
+        cx, cy = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
+        return any(w[0] <= cx <= w[2] and w[1] <= cy <= w[3] for w in covered)
+
+    def cb(hwnd, lp):
+        h = int(hwnd or 0)
+        if h in exclude or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            return True
+        ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        st = user32.GetWindowLongW(hwnd, GWL_STYLE)
+        if ex & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT) or st & WS_CHILD:
+            return True
+        cls = _class(hwnd)
+        if cls in IGNORED_CLASSES or _cloaked(hwnd):
+            return True
+        r = _frame(hwnd)
+        if not r or r[2] - r[0] < MIN_SIZE or r[3] - r[1] < MIN_SIZE or on_covered(r):
+            return True
+        full = [w for w in works if r[0] <= w[0] and r[1] <= w[1] and r[2] >= w[2] and r[3] >= w[3]]
+        if user32.IsZoomed(hwnd) or full:
+            # background-like: not a platform, and everything below it on that monitor is hidden
+            cx, cy = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
+            covered.extend(full or [w for w in works if w[0] <= cx <= w[2] and w[1] <= cy <= w[3]])
+            return True
+        out.append({'hwnd': h, 'rect': r, 'title': _title(hwnd), 'class': cls})
+        return True
+    user32.EnumWindows(EnumWindowsProc(cb), 0)
+    return out
+
+
+def foreground():
+    return int(user32.GetForegroundWindow() or 0)
+
+
+if __name__ == '__main__':
+    # per-monitor v2, like Qt, so the numbers match what the app sees
+    try:
+        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        pass
+    for mo in monitors():
+        print('monitor', mo)
+    for w in windows():
+        print('window', w['rect'], w['class'], repr(w['title'][:60]))

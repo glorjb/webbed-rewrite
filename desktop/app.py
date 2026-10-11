@@ -1,13 +1,16 @@
-"""Desktop Playground prototype: the original spider on the Windows desktop.
+"""Desktop Playground prototype: the original spider living on the Windows desktop.
 
-    python -m desktop [--scale 2] [--assets <local extraction>] [--screen 0]
+    python -m desktop [--scale 3] [--assets <local extraction>] [--controls]
 
-Transparent, frameless, always-on-top overlay over the primary screen's work area. Global hotkeys (polled with
-GetAsyncKeyState, no hooks):
-    Ctrl+Alt+C   toggle CONTROLS: on = the overlay takes mouse and keyboard (A/D or arrows walk, Space/W jump, hold the
-                 left mouse button to shoot a grapple at the cursor, R resets the spider); off = click-through, the
-                 spider idles and the desktop works normally
-    Ctrl+Alt+Q   quit (always works); Esc also quits while controls are on
+One transparent, frameless, always-on-top, CLICK-THROUGH overlay per monitor. The spider walks on the monitors' work
+areas and on application windows (their top edges are floors, their sides walls); windows it stands on carry it.
+
+Global hotkeys (RegisterHotKey; they never reach other programs):
+    Ctrl+Alt+C   control mode on/off. In control mode the overlay takes the KEYBOARD only (the mouse still clicks
+                 through to your windows): A/D or arrows walk, Space/W/Up jump, hold E, F or Shift to shoot a web
+                 at the mouse cursor, Esc leaves control mode. Clicking any other window also leaves it.
+    Ctrl+Alt+S   summon: drop the spider at the mouse cursor
+    Ctrl+Alt+Q   quit
 """
 import argparse
 import ctypes
@@ -15,106 +18,214 @@ import math
 import os
 import sys
 import time
+from ctypes import wintypes
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-from desktop import sprites as SP          # noqa: E402
+from desktop import sprites as SP             # noqa: E402
+from desktop import winenv as WE              # noqa: E402
 from desktop.spider import Spider, World, Input, LEGSPAN   # noqa: E402
 
 user32 = ctypes.windll.user32
-GWL_EXSTYLE = -20
-WS_EX_TRANSPARENT, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE = 0x20, 0x80000, 0x80, 0x08000000
-VK = {'ctrl': 0x11, 'alt': 0x12, 'C': 0x43, 'Q': 0x51, 'A': 0x41, 'D': 0x44, 'W': 0x57, 'R': 0x52,
-      'left': 0x25, 'right': 0x27, 'up': 0x26, 'space': 0x20, 'esc': 0x1B, 'lmb': 0x01}
-
 user32.GetWindowLongW.restype = ctypes.c_long
 user32.SetWindowLongW.restype = ctypes.c_long
+GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE = 0x20, 0x80000, 0x80, 0x08000000
+WM_HOTKEY = 0x0312
+MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x1, 0x2, 0x4000
+HOTKEYS = {1: ('C', 'controls'), 2: ('Q', 'quit'), 3: ('S', 'summon')}
+SWP_NOZORDER, SWP_NOACTIVATE = 0x4, 0x10
+WINDOW_REFRESH_MS = 100
 
-
-def down(name):
-    return bool(user32.GetAsyncKeyState(VK[name]) & 0x8000)
+K = QtCore.Qt
+KEYMAP = {K.Key_A: 'left', K.Key_Left: 'left', K.Key_D: 'right', K.Key_Right: 'right', K.Key_Space: 'jump',
+          K.Key_W: 'jump', K.Key_Up: 'jump', K.Key_E: 'web', K.Key_F: 'web', K.Key_Shift: 'web'}
 
 
 class Overlay(QtWidgets.QWidget):
-    def __init__(self, screen, scale, assets):
-        super().__init__(None, QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowStaysOnTopHint | QtCore.Qt.Tool)
-        self.setAttribute(QtCore.Qt.WA_TranslucentBackground)
-        self.setAttribute(QtCore.Qt.WA_ShowWithoutActivating)
-        geo = screen.availableGeometry()
-        self.setGeometry(geo)
-        self.S = float(scale)
-        self.world = World(geo.width() / self.S, geo.height() / self.S)
-        self.spider = Spider(self.world)
+    """One monitor's click-through layer; draws the part of the scene that falls on its monitor."""
+    def __init__(self, app, screen, mon):
+        super().__init__(None, K.FramelessWindowHint | K.WindowStaysOnTopHint | K.Tool)
+        self.appctl, self.screen_, self.mon = app, screen, mon
+        self.setAttribute(K.WA_TranslucentBackground)
+        self.setAttribute(K.WA_ShowWithoutActivating)
+        self.setFocusPolicy(K.StrongFocus)
+        self.setScreen(screen)
+        self.setGeometry(screen.geometry())
+
+    def place(self):
+        """Pin the window to the monitor's physical rectangle (mixed-DPI setups)."""
+        l, t, r, b = self.mon['rect']
+        user32.SetWindowPos(int(self.winId()), None, l, t, r - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE)
+        self.set_click_through(True, activatable=False)
+
+    def set_click_through(self, on, activatable=False):
+        hwnd = int(self.winId())
+        ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE) | WS_EX_LAYERED | WS_EX_TOOLWINDOW
+        ex = ex | WS_EX_TRANSPARENT if on else ex & ~WS_EX_TRANSPARENT
+        ex = ex & ~WS_EX_NOACTIVATE if activatable else ex | WS_EX_NOACTIVATE
+        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex)
+
+    def dpr(self):
+        return self.screen_.devicePixelRatio()
+
+    def to_logical(self, r):
+        """Physical virtual-desktop QRectF -> this widget's logical QRect."""
+        l, t = self.mon['rect'][0], self.mon['rect'][1]
+        d = self.dpr()
+        return QtCore.QRectF((r.left() - l) / d, (r.top() - t) / d, r.width() / d, r.height() / d) \
+            .toAlignedRect().adjusted(-2, -2, 2, 2)
+
+    def nativeEvent(self, event_type, message):
+        try:
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == WM_HOTKEY:
+                self.appctl.hotkey(HOTKEYS.get(int(msg.wParam), (None, None))[1])
+                return True, 0
+        except (TypeError, ValueError):
+            pass
+        return super().nativeEvent(event_type, message)
+
+    def keyPressEvent(self, e):
+        self.appctl.key(e, True)
+
+    def keyReleaseEvent(self, e):
+        self.appctl.key(e, False)
+
+    def paintEvent(self, e):
+        p = QtGui.QPainter(self)
+        p.setCompositionMode(QtGui.QPainter.CompositionMode_Source)
+        p.fillRect(e.rect(), QtGui.QColor(0, 0, 0, 0))
+        p.setCompositionMode(QtGui.QPainter.CompositionMode_SourceOver)
+        p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform, False)
+        d = self.dpr()
+        p.scale(1 / d, 1 / d)
+        p.translate(-self.mon['rect'][0], -self.mon['rect'][1])
+        self.appctl.paint_scene(p)
+        p.end()
+
+
+class App:
+    def __init__(self, qapp, scale, assets, debug_boxes=False):
+        self.qapp = qapp
+        self.K = float(scale)                       # physical pixels per game pixel
+        self.debug_boxes = debug_boxes
         names = list(SP.SKIN0.values())
         self.spr = SP.load_sprites(assets, names, QtGui.QPixmap)
         self.k = {key: self.spr[n] for key, n in SP.SKIN0.items()}
+        self.mons = WE.monitors()
+        self.overlays = []
+        by_name = {s.name(): s for s in qapp.screens()}
+        for mo in self.mons:
+            scr = by_name.get(mo['device']) or qapp.primaryScreen()
+            self.overlays.append(Overlay(self, scr, mo))
+        self.primary = next((o for o, mo in zip(self.overlays, self.mons) if mo['primary']), self.overlays[0])
+        works = [tuple(v / self.K for v in mo['work']) for mo in sorted(self.mons, key=lambda m: not m['primary'])]
+        self.world = World(works)
+        self.spider = Spider(self.world)
         self.controls = False
-        self.prev_keys = {}
+        self.held = set()
         self.jump_latch = False
-        self.dirty = QtCore.QRect()
         self.last_t = time.perf_counter()
         self.acc = 0.0
+        self.dirty = None
         self.fps_frames, self.fps_t, self.fps = 0, time.perf_counter(), 0.0
-        self.timer = QtCore.QTimer(self)
-        self.timer.setTimerType(QtCore.Qt.PreciseTimer)
+        self.last_windows = []
+
+    def start(self):
+        for o in self.overlays:
+            o.show()
+            o.place()
+        hwnd = int(self.primary.winId())
+        for i, (key, _) in HOTKEYS.items():
+            if not user32.RegisterHotKey(hwnd, i, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, ord(key)):
+                print('WARNING: Ctrl+Alt+%s is already taken by another program' % key, flush=True)
+        self.exclude = {int(o.winId()) for o in self.overlays}
+        self.refresh_windows()
+        self.wtimer = QtCore.QTimer()
+        self.wtimer.timeout.connect(self.refresh_windows)
+        self.wtimer.start(WINDOW_REFRESH_MS)
+        self.timer = QtCore.QTimer()
+        self.timer.setTimerType(K.PreciseTimer)
         self.timer.timeout.connect(self.tick)
         self.timer.start(8)
 
-    # ------------------------------------------------------------------ window styles
-    def showEvent(self, e):
-        super().showEvent(e)
-        self.set_click_through(True)
+    def stop(self):
+        hwnd = int(self.primary.winId())
+        for i in HOTKEYS:
+            user32.UnregisterHotKey(hwnd, i)
 
-    def set_click_through(self, on):
-        hwnd = int(self.winId())
-        ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-        ex |= WS_EX_LAYERED | WS_EX_TOOLWINDOW
-        if on:
-            ex |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE
-        else:
-            ex &= ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)
-        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex)
+    # ------------------------------------------------------------------ desktop
+    def refresh_windows(self):
+        try:
+            ws = WE.windows(exclude=self.exclude, mons=self.mons)
+        except OSError:
+            return
+        self.last_windows = ws
+        self.world.set_boxes({w['hwnd']: tuple(v / self.K for v in w['rect']) for w in ws})
+        if self.debug_boxes:
+            self.update_all()
+
+    # ------------------------------------------------------------------ input
+    def hotkey(self, what):
+        if what == 'quit':
+            print('quit', flush=True)
+            self.qapp.quit()
+        elif what == 'controls':
+            self.set_controls(not self.controls)
+        elif what == 'summon':
+            c = self.cursor_game()
+            self.spider = Spider(self.world, x=c[0], y=c[1])
+            self.update_all()
 
     def set_controls(self, on):
-        self.controls = on
-        self.set_click_through(not on)
+        o = self.primary
         if on:
-            self.raise_()
-            self.activateWindow()
-            user32.SetForegroundWindow(int(self.winId()))
-        self.update()                               # full repaint: catch-all background + HUD
-        print('controls', 'ON' if on else 'OFF (click-through)', flush=True)
+            o.set_click_through(True, activatable=True)      # mouse still clicks through; keyboard comes here
+            ok = bool(user32.SetForegroundWindow(int(o.winId())))
+            o.activateWindow()
+            o.setFocus()
+            if not ok and WE.foreground() != int(o.winId()):
+                print('control mode: Windows refused keyboard focus; try the hotkey again', flush=True)
+        else:
+            o.set_click_through(True, activatable=False)
+            self.held.clear()
+        self.controls = on
+        self.update_all()
+        print('control mode', 'ON (keyboard only; mouse clicks still go to your windows)' if on else 'OFF',
+              '- spider at (%.0f, %.0f) game px, %s' % (self.spider.x, self.spider.y, self.spider.state()), flush=True)
+
+    def key(self, e, down):
+        if e.isAutoRepeat():
+            return
+        if down and e.key() == K.Key_Escape:
+            self.set_controls(False)
+            return
+        a = KEYMAP.get(e.key())
+        if a:
+            (self.held.add if down else self.held.discard)(a)
+
+    def cursor_game(self):
+        pt = wintypes.POINT()
+        user32.GetCursorPos(ctypes.byref(pt))         # physical (per-monitor DPI aware process)
+        return pt.x / self.K, pt.y / self.K
 
     # ------------------------------------------------------------------ loop
-    def edge(self, name):
-        now = down(name)
-        was = self.prev_keys.get(name, False)
-        self.prev_keys[name] = now
-        return now and not was
-
     def tick(self):
-        ctrl_alt = down('ctrl') and down('alt')
-        if (ctrl_alt and self.edge('Q')) or (self.controls and self.edge('esc')):
-            print('quit', flush=True)
-            QtWidgets.QApplication.quit()
-            return
-        if ctrl_alt and self.edge('C'):
-            self.set_controls(not self.controls)
+        if self.controls and WE.foreground() != int(self.primary.winId()):
+            self.set_controls(False)                  # the user clicked another window
         now = time.perf_counter()
         self.acc = min(self.acc + now - self.last_t, 0.1)
         self.last_t = now
         inp = Input()
-        cur = QtGui.QCursor.pos() - self.geometry().topLeft()
-        inp.aim = (cur.x() / self.S, cur.y() / self.S)
-        if self.controls and not ctrl_alt:
-            inp.hm = (down('D') or down('right')) - (down('A') or down('left'))
-            j = down('space') or down('W') or down('up')
+        inp.aim = self.cursor_game()
+        if self.controls:
+            inp.hm = ('right' in self.held) - ('left' in self.held)
+            j = 'jump' in self.held
             inp.jump_pressed = j and not self.jump_latch
             self.jump_latch = j
-            inp.grapple = down('lmb') and self.underMouse_or_inside(cur)
-            if self.edge('R'):
-                self.spider = Spider(self.world)
+            inp.grapple = 'web' in self.held
         stepped = False
         while self.acc >= 1 / 60:
             self.spider.step(inp)
@@ -123,110 +234,108 @@ class Overlay(QtWidgets.QWidget):
             stepped = True
         if stepped:
             r = self.scene_rect()
-            self.update(r.united(self.dirty))
+            u = r.united(self.dirty) if self.dirty is not None else r
             self.dirty = r
+            for o in self.overlays:
+                mr = QtCore.QRectF(*o.mon['rect'][:2], o.mon['rect'][2] - o.mon['rect'][0],
+                                   o.mon['rect'][3] - o.mon['rect'][1])
+                if mr.intersects(u):
+                    o.update(o.to_logical(u.intersected(mr)))
             self.fps_frames += 1
             if now - self.fps_t >= 1:
                 self.fps = self.fps_frames / (now - self.fps_t)
                 self.fps_frames, self.fps_t = 0, now
 
-    def underMouse_or_inside(self, cur):
-        return 0 <= cur.x() < self.width() and 0 <= cur.y() < self.height()
+    def update_all(self):
+        for o in self.overlays:
+            o.update()
 
     def scene_rect(self):
-        sp, S = self.spider, self.S
-        pad = LEGSPAN + 24
-        r = QtCore.QRectF((sp.x - pad) * S, (sp.y - pad) * S, 2 * pad * S, 2 * pad * S)
+        """Physical-pixel bounding box of everything drawn this frame."""
+        sp, S = self.spider, self.K
+        pad = LEGSPAN + 26
+        r = QtCore.QRectF((sp.x - pad) * S, (sp.y - pad - (14 if self.controls else 0)) * S, 2 * pad * S,
+                          (2 * pad + (14 if self.controls else 0)) * S)
         for pt in ((sp.shot['x'], sp.shot['y']) if sp.shot else None, sp.anchor):
             if pt:
                 r = r.united(QtCore.QRectF(min(sp.x, pt[0]) * S - 8, min(sp.y, pt[1]) * S - 8,
                                            abs(pt[0] - sp.x) * S + 16, abs(pt[1] - sp.y) * S + 16))
         if self.controls:
-            r = r.united(QtCore.QRectF(0, 0, 640, 60))
-        return r.toAlignedRect()
+            r = r.united(QtCore.QRectF((sp.x - 120) * S / 1, (sp.y - pad - 30) * S, 240 * S, 40 * S))
+        return r
 
-    # ------------------------------------------------------------------ drawing
-    def draw(self, p, spr, frame, x, y, xs=1.0, ys=1.0, angle=0.0, alpha=1.0):
+    # ------------------------------------------------------------------ drawing (physical pixel coordinates)
+    def draw(self, p, spr, frame, x, y, xs=1.0, ys=1.0, angle=0.0):
         """draw_sprite_ext in game coordinates (GML angles: counter-clockwise, y down)."""
-        S = self.S
+        S = self.K
         p.save()
-        p.setOpacity(alpha)
         p.translate(x * S, y * S)
         p.rotate(-angle)
         p.scale(xs * S, ys * S)
         p.drawPixmap(QtCore.QPointF(-spr.ox, -spr.oy), spr.frames[frame % len(spr.frames)])
         p.restore()
 
-    def paintEvent(self, e):
-        p = QtGui.QPainter(self)
-        p.setCompositionMode(QtGui.QPainter.CompositionMode_Source)
-        # controls on: an (almost) invisible fill so the overlay receives clicks everywhere
-        p.fillRect(e.rect(), QtGui.QColor(0, 0, 0, 1 if self.controls else 0))
-        p.setCompositionMode(QtGui.QPainter.CompositionMode_SourceOver)
-        p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform, False)
-        sp, S, k = self.spider, self.S, self.k
-        # web line (web_colour white, web_alpha 0.95: RECOVERED); width APPROX
+    def paint_scene(self, p):
+        sp, S, k = self.spider, self.K, self.k
+        if self.debug_boxes:
+            p.setPen(QtGui.QPen(QtGui.QColor(0, 255, 0, 160), 2))
+            for b in self.world.boxes.values():
+                p.drawRect(QtCore.QRectF(b[0] * S, b[1] * S, (b[2] - b[0]) * S, (b[3] - b[1]) * S))
         end = sp.anchor or ((sp.shot['x'], sp.shot['y']) if sp.shot else None)
-        if end:
+        if end:                                       # web_colour white, web_alpha 0.95 (RECOVERED); width APPROX
             sx, sy = sp.spinneret()
-            pen = QtGui.QPen(QtGui.QColor(255, 255, 255, int(255 * 0.95)), max(1.0, S))
-            p.setPen(pen)
+            p.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, int(255 * 0.95)), max(1.0, S * 0.75)))
             p.drawLine(QtCore.QPointF(sx * S, sy * S), QtCore.QPointF(end[0] * S, end[1] * S))
         tilt = sp.tilt
         c, s = math.cos(math.radians(tilt)), math.sin(math.radians(tilt))
 
-        def rot(dx, dy):           # body-local offset rotated by tilt (GML: y down, ccw)
+        def rot(dx, dy):
             return sp.x + dx * c + dy * s, sp.y - dx * s + dy * c
 
-        # abdomen behind the head (draw order RECOVERED; offsets APPROX)
-        abx, aby = rot(-sp.facing * 3, -6)
+        abx, aby = rot(-sp.facing * 3, -6)            # draw order RECOVERED; offsets APPROX
         self.draw(p, k['abdomen'], 1, abx, aby, 1, 1, tilt)
         self.draw(p, k['abdomen'], 0, abx, aby, 1, 1, tilt)
-        # legs: straight single segment for skin 0 (bent_legs 0), leg sprite 16 px long from its origin
-        for leg in sorted(sp.legs, key=lambda l: -l.rank):
+        for leg in sorted(sp.legs, key=lambda l: -l.rank):     # straight legs (skin 0: bent_legs 0)
             hx, hy = sp.hip(leg)
             fx, fy = leg.foot
             d = min(LEGSPAN, math.hypot(fx - hx, fy - hy))
             ang = math.degrees(math.atan2(-(fy - hy), fx - hx))
-            self.draw(p, k['leg'], 0, hx, hy, max(d, 2) / 16.0, -leg.side if leg.side < 0 else 1, ang)
-        # head, eyes glow while shooting (head_shoot frames 1-3: RECOVERED sprite set; timing APPROX)
+            self.draw(p, k['leg'], 0, hx, hy, max(d, 2) / 16.0, -1 if leg.side < 0 else 1, ang)
         hx, hy = rot(sp.facing * 1.5, -5)
         frame = 0 if sp.shoot_anim <= 0 else 1 + (3 - min(3, sp.shoot_anim * 3 // 10))
         self.draw(p, k['head'], frame, hx, hy, 1, 1, tilt)
-        # head_top (moves with the aim, head_top_move_ratio) is not drawn yet: its condition in draw_spider is not
-        # decoded and drawing it always covers the eyes (PLACEHOLDER)
-        # pedipalps, mirrored (RECOVERED); reach animation APPROX
         reach = 0.5 + 0.5 * math.sin(sp.walk_phase) if sp.grounded and abs(sp.vx) > 5 else 0.0
-        for side in (-1, 1):
+        for side in (-1, 1):                          # mirrored pedipalps (RECOVERED); reach APPROX
             px, py = rot(side * 3, 6 + reach)
             self.draw(p, k['pedipalp'], 0, px, py, 1, side, -90 - side * 15 + tilt)
-        if self.controls:
-            p.setPen(QtGui.QColor(255, 255, 255, 230))
-            p.setFont(QtGui.QFont('Segoe UI', 10))
-            p.fillRect(QtCore.QRect(8, 8, 620, 44), QtGui.QColor(0, 0, 0, 140))
-            p.drawText(QtCore.QRect(16, 10, 610, 40), QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter,
-                       'CONTROLS ON  -  A/D walk, Space jump, hold left mouse = grapple, R reset\n'
-                       'Ctrl+Alt+C: click-through   Ctrl+Alt+Q / Esc: quit      %s  %.0f fps'
-                       % (sp.state(), self.fps))
-        p.end()
+        if self.controls:                             # small label above the spider instead of a screen-wide HUD
+            p.setPen(QtGui.QColor(255, 255, 255, 235))
+            f = QtGui.QFont('Segoe UI')
+            f.setPixelSize(int(5 * S))
+            p.setFont(f)
+            rect = QtCore.QRectF((sp.x - 120) * S, (sp.y - LEGSPAN - 30) * S, 240 * S, 14 * S)
+            p.fillRect(rect.adjusted(40 * S, 0, -40 * S, 0), QtGui.QColor(0, 0, 0, 120))
+            p.drawText(rect, K.AlignCenter, 'A/D walk  Space jump  E web  Esc done')
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Desktop Playground prototype')
-    ap.add_argument('--scale', type=float, default=2.0, help='screen pixels per game pixel (logical)')
+    ap.add_argument('--scale', type=float, default=3.0, help='physical screen pixels per game pixel (default 3)')
     ap.add_argument('--assets', help='local Webbed extraction (default %s or env DP_ASSETS)' % SP.DEFAULT_ASSETS)
-    ap.add_argument('--screen', type=int, default=None, help='screen index (default: primary)')
-    ap.add_argument('--controls', action='store_true', help='start with controls on')
+    ap.add_argument('--controls', action='store_true', help='start in control mode')
+    ap.add_argument('--debug-boxes', action='store_true', help='outline the windows the spider collides with')
     a = ap.parse_args(argv)
-    app = QtWidgets.QApplication(sys.argv[:1])
-    screen = app.screens()[a.screen] if a.screen is not None else app.primaryScreen()
-    w = Overlay(screen, a.scale, SP.assets_dir(a.assets))
-    w.show()
+    qapp = QtWidgets.QApplication(sys.argv[:1])
+    app = App(qapp, a.scale, SP.assets_dir(a.assets), a.debug_boxes)
+    app.start()
     if a.controls:
-        w.set_controls(True)
-    print('Desktop Playground running on %s (%dx%d, scale %.1f). Ctrl+Alt+C controls, Ctrl+Alt+Q quit.'
-          % (screen.name(), w.width(), w.height(), a.scale), flush=True)
-    return app.exec()
+        app.set_controls(True)
+    print('Desktop Playground: %d monitor(s), %d windows, scale %.1f. Ctrl+Alt+C control mode, Ctrl+Alt+S summon, '
+          'Ctrl+Alt+Q quit.' % (len(app.mons), len(app.world.boxes), a.scale), flush=True)
+    try:
+        return qapp.exec()
+    finally:
+        app.stop()
 
 
 if __name__ == '__main__':
