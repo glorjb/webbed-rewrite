@@ -117,6 +117,60 @@ def windows(exclude=(), mons=None):
     return out
 
 
+def toplevels(exclude=(), mons=None):
+    """Every visible top-level window that is not hidden behind a maximised / fullscreen one, in z-order (topmost
+    first): [{'hwnd', 'rect', 'class', 'maximized'}] (physical px). Used for occlusion and browser viewports."""
+    mons = mons if mons is not None else monitors()
+    works = [m['work'] for m in mons]
+    covered, out = [], []
+
+    def cb(hwnd, lp):
+        h = int(hwnd or 0)
+        if h in exclude or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            return True
+        ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        if ex & WS_EX_TRANSPARENT or user32.GetWindowLongW(hwnd, GWL_STYLE) & WS_CHILD:
+            return True
+        cls = _class(hwnd)
+        if cls in IGNORED_CLASSES or _cloaked(hwnd):
+            return True
+        r = _frame(hwnd)
+        if not r or r[2] - r[0] < MIN_SIZE or r[3] - r[1] < MIN_SIZE:
+            return True
+        cx, cy = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
+        if any(w[0] <= cx <= w[2] and w[1] <= cy <= w[3] for w in covered):
+            return True
+        full = [w for w in works if r[0] <= w[0] and r[1] <= w[1] and r[2] >= w[2] and r[3] >= w[3]]
+        zoomed = bool(user32.IsZoomed(hwnd)) or bool(full)
+        out.append({'hwnd': h, 'rect': r, 'class': cls, 'maximized': zoomed, 'tool': bool(ex & WS_EX_TOOLWINDOW)})
+        if zoomed:
+            covered.extend(full or [w for w in works if w[0] <= cx <= w[2] and w[1] <= cy <= w[3]])
+        return True
+    user32.EnumWindows(EnumWindowsProc(cb), 0)
+    return out
+
+
+def browser_viewports(tops):
+    """Chromium page areas: [{'top': top-level hwnd, 'z': index in `tops`, 'rect': physical client rect of the
+    Chrome_RenderWidgetHostHWND child}]. Works for Chrome, Edge, Opera, Brave (all Chromium)."""
+    out = []
+    for z, t in enumerate(tops):
+        if t['class'] != 'Chrome_WidgetWin_1':
+            continue
+        found = []
+
+        def cb(hwnd, lp):
+            if _class(hwnd) == 'Chrome_RenderWidgetHostHWND' and user32.IsWindowVisible(hwnd):
+                r = wintypes.RECT()
+                if user32.GetWindowRect(hwnd, ctypes.byref(r)) and r.right - r.left > 50 and r.bottom - r.top > 50:
+                    found.append(_rect(r))
+            return True
+        user32.EnumChildWindows(t['hwnd'], EnumWindowsProc(cb), 0)
+        for r in found:
+            out.append({'top': t['hwnd'], 'z': z, 'rect': r})
+    return out
+
+
 def foreground():
     return int(user32.GetForegroundWindow() or 0)
 
@@ -131,3 +185,6 @@ if __name__ == '__main__':
         print('monitor', mo)
     for w in windows():
         print('window', w['rect'], w['class'], repr(w['title'][:60]))
+    tops = toplevels()
+    for v in browser_viewports(tops):
+        print('browser viewport', v['rect'], 'z', v['z'], 'maximized', tops[v['z']]['maximized'])

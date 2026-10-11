@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Desktop Playground bridge",
+  "version": "0.1.0",
+  "description": "Sends the screen geometry of visible page elements (rectangles only) to the local Desktop Playground app so its spider can stand on them. No page text, form values, cookies, URLs or history.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5PINfIpSDBQAuhSSQdpZ+cPiQMJIfN6e3O95ZvEyZuGm+U0kfPz9tiAcagqX1ycIvat+W3aPosGtXmq5b1Oy7ccUqyJvoOH/KEiRCG3I+44bBOl+j5p/wTrGm0CxnGvTpAW65GKohMQPIMPPPM4Gag5J6CeSgfKkQIZaZ662wKiez/0cHRah47+cIk9TeWH7ADRKOXq031SNTcTkqS/NglrzSbj7bR4vRFkG9Lzi4180a9F2VEKLw8b2pjHxGINJBYF5kDGtpWd8fpOFpfam3iuzShIZZXtYHPBwE8zDtiSoQQLt5N6tUyI07DMXjJji2pYhDqALQXDS3hejNlqxfwIDAQAB",
+  "permissions": ["nativeMessaging"],
+  "background": { "service_worker": "bg.js" },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*", "file:///*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

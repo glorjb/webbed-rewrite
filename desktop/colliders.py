@@ -7,6 +7,7 @@ Kinds:
   'box'      solid rectangle (l, t, r, b): stand on top, collide with sides and underside (outer windows)
   'platform' one-way segment (x1, y1) -> (x2, y2), x1 < x2: solid only from above, so the spider can jump up
              through it and land on it; a sloped segment is a ramp (DOM elements, later image ramps)
+  'anchor'   segment that webs can attach to but that has no collision (e.g. an element's bottom edge)
 Each collider has a stable id within its source; when a later update moves it, the World records its velocity
 (px per update and px/s) so a spider standing on it, or a web anchored to it, rides along.
 """
@@ -46,6 +47,8 @@ class Collider:
         g = self.geom
         if self.kind == 'box':
             return g[1] if g[0] <= x <= g[2] else None
+        if self.kind == 'anchor':
+            return None
         if not (g[0] <= x <= g[2]) or g[2] == g[0]:
             return None if not (g[0] <= x <= g[2]) else min(g[1], g[3])
         return g[1] + (g[3] - g[1]) * (x - g[0]) / (g[2] - g[0])
@@ -226,7 +229,7 @@ def resolve_circle(sp, r, cands, inside, prev, drop_through=False):
                 nx, ny = (dx / d, dy / d) if d > 1e-9 else (0.0, -1.0)
                 sp.x, sp.y = cx + nx * r, cy + ny * r
                 sp.contact(nx, ny, c.key)
-        elif not drop_through:
+        elif c.kind == 'platform' and not drop_through:
             x1, y1, x2, y2 = g
             ex, ey = x2 - x1, y2 - y1
             L = math.hypot(ex, ey)

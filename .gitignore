@@ -11,3 +11,7 @@ extracted/
 *.asm
 ghidra_c/
 __pycache__/
+
+# generated per machine by browser/install_bridge.py
+browser/host/dp_bridge_host.bat
+browser/host/com.desktopplayground.bridge.json

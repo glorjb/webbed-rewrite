@@ -152,5 +152,69 @@ class ColliderWorld(unittest.TestCase):
         self.assertEqual(sp.ground_id, ('test', 'r'))
 
 
+class BrowserMapping(unittest.TestCase):
+    """CSS px (viewport-relative) -> physical desktop px -> game px; viewport matching; occlusion clipping."""
+    def setUp(self):
+        from desktop import browser_bridge as BB
+        self.BB = BB
+        self.tops = [{'hwnd': 1, 'rect': (100, 50, 1100, 850), 'class': 'Chrome_WidgetWin_1', 'maximized': False,
+                      'tool': False},
+                     {'hwnd': 2, 'rect': (-1920, -464, 0, 616), 'class': 'Chrome_WidgetWin_1', 'maximized': True,
+                      'tool': False}]
+        # page area of window 1 on the 150 % monitor: 960 x 600 physical at (120, 200)
+        self.vps = [{'top': 1, 'z': 0, 'rect': (120, 200, 1080, 800)},
+                    {'top': 2, 'z': 1, 'rect': (-1920, -380, 0, 616)}]
+
+    def msg(self, els, dpr=1.5, visible=True):
+        return {'type': 'geom', 'tab': 5, 'visible': visible, 'vw': 640, 'vh': 400, 'dpr': dpr, 'sx': 70, 'sy': 30,
+                'els': els}
+
+    def test_match_by_physical_viewport_size(self):
+        self.assertEqual(self.BB.match_viewport(self.msg([]), self.vps, self.tops)['top'], 1)
+        self.assertIsNone(self.BB.match_viewport(self.msg([], visible=False), self.vps, self.tops))
+        self.assertIsNone(self.BB.match_viewport(self.msg([], dpr=1.0), self.vps, self.tops))   # 640x400 nowhere
+
+    def test_css_to_physical_to_game(self):
+        # element at CSS (100, 50) size 200 x 40, dpr 1.5: physical x 120+150..120+450, y 200+75 = 275
+        cols = self.BB.colliders_for(5, self.msg([[9, 1, 100, 50, 200, 40]]), self.vps[0], [], scale=3.0)
+        top = [c for c in cols if c.kind == 'platform'][0]
+        self.assertEqual(top.source, 'browser:5')
+        for got, want in zip(top.geom, (270 / 3, 275 / 3, 570 / 3, 275 / 3)):
+            self.assertAlmostEqual(got, want)
+        bottom = [c for c in cols if c.kind == 'anchor'][0]
+        self.assertAlmostEqual(bottom.geom[1], (200 + 90 * 1.5) / 3)
+
+    def test_clipped_to_page_area_and_by_covering_windows(self):
+        cols = self.BB.colliders_for(5, self.msg([[9, 1, -50, 50, 800, 40]]), self.vps[0], [], scale=1.0)
+        top = [c for c in cols if c.kind == 'platform'][0]
+        self.assertEqual((top.geom[0], top.geom[2]), (120, 1080))                # clipped to the page area
+        cover = (400, 100, 600, 500)                                              # a window above, over y=275
+        cols = self.BB.colliders_for(5, self.msg([[9, 1, 0, 50, 640, 40]]), self.vps[0], [cover], scale=1.0)
+        tops = sorted((c.geom[0], c.geom[2]) for c in cols if c.kind == 'platform')
+        self.assertEqual(tops, [(120, 400), (600, 1080)])
+
+    def test_scrolling_moves_platforms_and_the_spider_rides(self):
+        w = C.World([(0, 0, 800, 500)])
+        src = self.BB.BrowserSource(w, 1.0, server=self.BB.BridgeServer(port=0))
+        vp = [{'top': 1, 'z': 0, 'rect': (0, 0, 800, 500)}]
+        tops = [dict(self.tops[0], rect=(0, 0, 800, 500))]
+        m = {'type': 'geom', 'tab': 3, 'visible': True, 'vw': 800, 'vh': 500, 'dpr': 1.0, 'sx': 0, 'sy': 0,
+             'els': [[4, 1, 200, 300, 200, 50]]}
+        src.server.feed(m)
+        src.update(tops, vp)
+        sp = Spider(w, x=300, y=280)
+        settle(sp, Input())
+        self.assertEqual(sp.ground_id[0], 'browser:3')
+        for k in range(10):                                                       # page scrolls down 5 px per frame
+            src.server.feed(dict(m, els=[[4, 1, 200, 300 - 5 * (k + 1), 200, 50]]))
+            src.update(tops, vp)
+            sp.step(Input())
+        self.assertAlmostEqual(sp.y, 250 - R, delta=0.5)
+        src.server.feed({'type': 'gone', 'tab': 3})
+        src.update(tops, vp)
+        settle(sp, Input(), 120)
+        self.assertEqual(sp.ground_id, 'floor')
+
+
 if __name__ == '__main__':
     unittest.main()

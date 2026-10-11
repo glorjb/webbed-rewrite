@@ -10,6 +10,7 @@ Global hotkeys (RegisterHotKey; they never reach other programs):
                  A/D or arrows walk, Space/W/Up jump, hold the left/right mouse button (or E, F, Shift) to shoot a
                  web at the cursor; Esc or Ctrl+Alt+C leaves control mode and clicks reach your windows again.
     Ctrl+Alt+S   summon: drop the spider at the mouse cursor
+    Ctrl+Alt+D   debug view: collision geometry (windows, page elements from the browser bridge, anchors)
     Ctrl+Alt+Q   quit
 """
 import argparse
@@ -26,6 +27,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 from desktop import sprites as SP             # noqa: E402
 from desktop import winenv as WE              # noqa: E402
 from desktop.spider import Spider, World, Input, LEGSPAN   # noqa: E402
+from desktop.browser_bridge import BrowserSource          # noqa: E402
 
 user32 = ctypes.windll.user32
 user32.GetWindowLongW.restype = ctypes.c_long
@@ -34,13 +36,14 @@ GWL_EXSTYLE = -20
 WS_EX_TRANSPARENT, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE = 0x20, 0x80000, 0x80, 0x08000000
 WM_HOTKEY = 0x0312
 MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x1, 0x2, 0x4000
-HOTKEYS = {1: ('C', 'controls'), 2: ('Q', 'quit'), 3: ('S', 'summon')}
+HOTKEYS = {1: ('C', 'controls'), 2: ('Q', 'quit'), 3: ('S', 'summon'), 4: ('D', 'debug')}
 SWP_NOZORDER, SWP_NOACTIVATE = 0x4, 0x10
 WINDOW_REFRESH_MS = 100
 
 K = QtCore.Qt
 KEYMAP = {K.Key_A: 'left', K.Key_Left: 'left', K.Key_D: 'right', K.Key_Right: 'right', K.Key_Space: 'jump',
-          K.Key_W: 'jump', K.Key_Up: 'jump', K.Key_E: 'web', K.Key_F: 'web', K.Key_Shift: 'web'}
+          K.Key_W: 'jump', K.Key_Up: 'jump', K.Key_E: 'web', K.Key_F: 'web', K.Key_Shift: 'web',
+          K.Key_S: 'down', K.Key_Down: 'down'}
 
 
 class Overlay(QtWidgets.QWidget):
@@ -141,7 +144,9 @@ class App:
         self.acc = 0.0
         self.dirty = None
         self.fps_frames, self.fps_t, self.fps = 0, time.perf_counter(), 0.0
-        self.last_windows = []
+        self.tops, self.viewports = [], []
+        self.browser = BrowserSource(self.world, self.K)
+        self.last_debug_paint = 0.0
 
     def start(self):
         for o in self.overlays:
@@ -152,6 +157,10 @@ class App:
             if not user32.RegisterHotKey(hwnd, i, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, ord(key)):
                 print('WARNING: Ctrl+Alt+%s is already taken by another program' % key, flush=True)
         self.exclude = {int(o.winId()) for o in self.overlays}
+        if self.browser.server.start():
+            print('browser bridge listening on 127.0.0.1:%d' % self.browser.server.port, flush=True)
+        else:
+            print('browser bridge NOT available (%s); outer windows only' % self.browser.server.error, flush=True)
         self.refresh_windows()
         self.wtimer = QtCore.QTimer()
         self.wtimer.timeout.connect(self.refresh_windows)
@@ -169,13 +178,27 @@ class App:
     # ------------------------------------------------------------------ desktop
     def refresh_windows(self):
         try:
-            ws = WE.windows(exclude=self.exclude, mons=self.mons)
+            tops = WE.toplevels(exclude=self.exclude, mons=self.mons)
+            self.viewports = WE.browser_viewports(tops)
         except OSError:
             return
-        self.last_windows = ws
-        self.world.set_boxes({w['hwnd']: tuple(v / self.K for v in w['rect']) for w in ws})
-        if self.debug_boxes:
-            self.update_all()
+        self.tops = tops
+        self.rebuild_windows()
+
+    def rebuild_windows(self):
+        """Outer-window fallback: every visible, non-maximised application window is a solid box, except browser
+        windows whose page content is a collider source: those keep only a one-way platform on their top edge."""
+        from desktop import colliders as CL
+        cols = []
+        for t in self.tops:
+            if t['maximized'] or t['tool']:
+                continue
+            r = tuple(v / self.K for v in t['rect'])
+            if t['hwnd'] in self.browser.matched_tops:
+                cols.append(CL.platform(t['hwnd'], 'windows', r[0], r[1], r[2], r[1]))
+            else:
+                cols.append(CL.box(t['hwnd'], 'windows', *r))
+        self.world.set_source('windows', cols)
 
     # ------------------------------------------------------------------ input
     def hotkey(self, what):
@@ -184,6 +207,10 @@ class App:
             self.qapp.quit()
         elif what == 'controls':
             self.set_controls(not self.controls)
+        elif what == 'debug':
+            self.debug_boxes = not self.debug_boxes
+            print('debug view', 'ON' if self.debug_boxes else 'OFF', '- browser tabs:', self.browser.status, flush=True)
+            self.update_all()
         elif what == 'summon':
             c = self.cursor_game()
             self.spider = Spider(self.world, x=c[0], y=c[1])
@@ -242,6 +269,9 @@ class App:
             inp.jump_pressed = j and not self.jump_latch
             self.jump_latch = j
             inp.grapple = 'web' in self.held or self.mouse_web
+            inp.down = 'down' in self.held
+        if self.browser.update(self.tops, self.viewports):
+            self.rebuild_windows()
         stepped = False
         while self.acc >= 1 / 60:
             self.spider.step(inp)
@@ -257,6 +287,9 @@ class App:
                                    o.mon['rect'][3] - o.mon['rect'][1])
                 if mr.intersects(u):
                     o.update(o.to_logical(u.intersected(mr)))
+            if self.debug_boxes and now - self.last_debug_paint > 0.05:
+                self.last_debug_paint = now
+                self.update_all()
             self.fps_frames += 1
             if now - self.fps_t >= 1:
                 self.fps = self.fps_frames / (now - self.fps_t)
@@ -291,12 +324,39 @@ class App:
         p.drawPixmap(QtCore.QPointF(-spr.ox, -spr.oy), spr.frames[frame % len(spr.frames)])
         p.restore()
 
+    def paint_debug(self, p):
+        """Collision geometry: windows green, page platforms cyan (with source:id), anchor-only edges magenta."""
+        S = self.K
+        f = QtGui.QFont('Segoe UI')
+        f.setPixelSize(11)
+        p.setFont(f)
+        for c in self.world.colliders():
+            g = c.geom
+            if c.kind == 'box':
+                p.setPen(QtGui.QPen(QtGui.QColor(0, 255, 0, 170), 2))
+                p.drawRect(QtCore.QRectF(g[0] * S, g[1] * S, (g[2] - g[0]) * S, (g[3] - g[1]) * S))
+            elif c.kind == 'platform':
+                p.setPen(QtGui.QPen(QtGui.QColor(0, 230, 255, 230), 3))
+                p.drawLine(QtCore.QPointF(g[0] * S, g[1] * S), QtCore.QPointF(g[2] * S, g[3] * S))
+                p.setPen(QtGui.QColor(0, 230, 255, 200))
+                p.drawText(QtCore.QPointF(g[0] * S + 2, g[1] * S - 3), '%s:%s' % (c.source.split(':')[-1], c.cid))
+            else:
+                p.setPen(QtGui.QPen(QtGui.QColor(255, 0, 255, 120), 1, K.DashLine))
+                p.drawLine(QtCore.QPointF(g[0] * S, g[1] * S), QtCore.QPointF(g[2] * S, g[3] * S))
+        sp = self.spider
+        if sp.anchor:
+            p.setPen(QtGui.QPen(QtGui.QColor(255, 60, 60), 2))
+            p.drawEllipse(QtCore.QPointF(sp.anchor[0] * S, sp.anchor[1] * S), 6, 6)
+            if sp.anchor_ref:
+                p.drawText(QtCore.QPointF(sp.anchor[0] * S + 8, sp.anchor[1] * S - 8), 'anchor %s' % (sp.anchor_ref[0],))
+        if sp.grounded:
+            p.setPen(QtGui.QColor(255, 255, 0))
+            p.drawText(QtCore.QPointF((sp.x - 20) * S, (sp.y + 24) * S), 'on %s' % (sp.ground_id,))
+
     def paint_scene(self, p):
         sp, S, k = self.spider, self.K, self.k
         if self.debug_boxes:
-            p.setPen(QtGui.QPen(QtGui.QColor(0, 255, 0, 160), 2))
-            for b in self.world.boxes.values():
-                p.drawRect(QtCore.QRectF(b[0] * S, b[1] * S, (b[2] - b[0]) * S, (b[3] - b[1]) * S))
+            self.paint_debug(p)
         end = sp.anchor or ((sp.shot['x'], sp.shot['y']) if sp.shot else None)
         if end:                                       # web_colour white, web_alpha 0.95 (RECOVERED); width APPROX
             sx, sy = sp.spinneret()
@@ -339,10 +399,11 @@ def main(argv=None):
     ap.add_argument('--scale', type=float, default=3.0, help='physical screen pixels per game pixel (default 3)')
     ap.add_argument('--assets', help='local Webbed extraction (default %s or env DP_ASSETS)' % SP.DEFAULT_ASSETS)
     ap.add_argument('--controls', action='store_true', help='start in control mode')
-    ap.add_argument('--debug-boxes', action='store_true', help='outline the windows the spider collides with')
+    ap.add_argument('--debug', '--debug-boxes', dest='debug', action='store_true',
+                    help='show collision geometry (also Ctrl+Alt+D)')
     a = ap.parse_args(argv)
     qapp = QtWidgets.QApplication(sys.argv[:1])
-    app = App(qapp, a.scale, SP.assets_dir(a.assets), a.debug_boxes)
+    app = App(qapp, a.scale, SP.assets_dir(a.assets), a.debug)
     app.start()
     if a.controls:
         app.set_controls(True)
