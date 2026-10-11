@@ -285,6 +285,18 @@ class App:
 
     # ------------------------------------------------------------------ loop
     def tick(self):
+        """One timer callback; an unexpected error is logged (rate-limited) and the next frame continues."""
+        try:
+            self._tick()
+        except Exception:
+            import traceback
+            now = time.monotonic()
+            if now - getattr(self, '_last_err', 0.0) > 5.0:
+                self._last_err = now
+                print('frame error (continuing):', flush=True)
+                traceback.print_exc()
+
+    def _tick(self):
         if self.controls and WE.foreground() not in self.overlay_hwnds():
             self.set_controls(False)                  # another program took focus (Alt+Tab, Win key, ...)
         now = time.perf_counter()
