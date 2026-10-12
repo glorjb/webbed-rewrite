@@ -614,5 +614,61 @@ class Skateboarding(unittest.TestCase):
         self.assertAlmostEqual((b.angle + 180) % 360 - 180, 0.0, delta=2.0)   # one full turn, wheels down
         self.assertIs(sp.riding, b)                                       # landed back on it
 
+
+class Swinging(unittest.TestCase):
+    def test_hold_the_weave_strand_and_swing(self):
+        w = world()
+        sp = Spider(w, x=200, y=489)
+        settle(sp, Input())
+        i = Input()
+        i.jump_pressed = True
+        sp.step(i)
+        i = Input()
+        i.weave, i.aim = True, (400, 0)
+        xs, ds = [], []
+        for f in range(300):
+            i.hm = 1 if (f // 40) % 2 == 0 else -1                     # pump with A / D
+            sp.step(i)
+            if sp.weaver.rope:
+                a = sp.weaver.a
+                xs.append(sp.x)
+                ds.append(math.hypot(sp.x - a.x, sp.y - a.y))
+        rope = sp.weaver.rope
+        self.assertIsNotNone(rope)
+        self.assertLessEqual(max(ds[30:]), rope + 0.01)                # never farther than the rope
+        self.assertGreater(max(xs[100:]) - min(xs[100:]), 100)         # it swings
+        i.hm, i.vm = 0, -1
+        settle(sp, i, 20)
+        self.assertLess(sp.weaver.rope, rope - 50)                     # W reels in
+        i = Input()
+        i.weave, i.aim = False, (790, 300)
+        settle(sp, i, 30)
+        self.assertIsNone(sp.weaver.rope)
+        self.assertEqual(len(sp.weaver.strands), 1)                    # release still spins the web
+
+    def test_grapple_tows_the_skateboard(self):
+        from desktop import skateboard as SK
+        w = C.World([(0, 0, 800, 500)])
+        b = SK.Skateboard(300, 480)
+        w.boards = [b]
+        sp = Spider(w, x=300, y=450)
+
+        def step(inp):
+            if sp.riding is b and b.ground_factor > 0:
+                b.apply_force(0, MASS * 10, sp.x, sp.y + 11)
+            b.step(w, push_hm=inp.hm if sp.riding is b else 0)
+            w.set_source('board', b.colliders())
+            sp.step(inp)
+        for _ in range(90):
+            step(Input())
+        self.assertIs(sp.riding, b)
+        i = Input()
+        i.grapple, i.aim = True, (790, 470)
+        for _ in range(40):
+            step(i)
+        self.assertIsNotNone(sp.anchor)                                # did not hit its own board
+        self.assertIs(sp.riding, b)
+        self.assertGreater(b.vx / 60, 3.0)                             # towed toward the wall
+
 if __name__ == '__main__':
     unittest.main()

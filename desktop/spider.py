@@ -234,6 +234,7 @@ class Spider:
         prev = (self.x, self.y)
         self.x += self.vx * H
         self.y += self.vy * H
+        self.swing_rope(inp)
         was_grounded = self.grounded
         vy_before = self.vy
         self.grounded, self.ground_id = False, None
@@ -252,6 +253,28 @@ class Spider:
         if inp.hm:
             self.facing = 1 if inp.hm > 0 else -1
         self.animate()
+
+    def swing_rope(self, inp):
+        """Holding the weave strand after its first point attached, the spider hangs on it like a rope (the game's
+        weave only pulls once the spider is beyond the strand's length: oPlayer_Step_0 L659-L666): it cannot get
+        farther than the rope's length, so it swings; A / D pump with the air steering, W / S reel in / out."""
+        wv = self.weaver
+        if wv.rope is None or wv.a is None:
+            return
+        if inp.vm and not self.grounded:
+            from desktop.webs import MIN_ROPE, REEL_SPD
+            wv.rope = max(MIN_ROPE, wv.rope + inp.vm * REEL_SPD)
+        ax, ay = wv.a.x, wv.a.y
+        dx, dy = self.x - ax, self.y - ay
+        d = math.hypot(dx, dy)
+        if d <= wv.rope or d < 1e-6:
+            return
+        ux, uy = dx / d, dy / d
+        self.x, self.y = ax + ux * wv.rope, ay + uy * wv.rope   # inextensible rope
+        vr = self.vx * ux + self.vy * uy
+        if vr > 0:
+            self.vx -= vr * ux
+            self.vy -= vr * uy
 
     # ------------------------------------------------------------------ skateboard (riding_skateboard)
     def mount(self, board):
@@ -274,6 +297,13 @@ class Spider:
         (L1324-L1339): an ollie."""
         from desktop.skateboard import rot, RIDER_WALK, DECK_TOP, DECK_HALF
         b = self.riding
+        if self.anchor is not None:                     # grapple while riding: the board is towed
+            gx, gy = self.anchor
+            d = m.player_bbox_distance(self.x, self.y, 0.0, gx, gy)
+            fx, fy = m.grapple_pull_force(d, self.vx / m.ROOM_SPEED, self.vy / m.ROOM_SPEED,
+                                          m.point_direction(self.x, self.y, gx, gy), m.PULL_POWER, MASS)
+            b.apply_force(fx, fy)
+            self.forces = {'grapple': (fx, fy)}
         # the rider stands still on the deck: its scaled walking (x RIDER_WALK) only nudges, the board moves
         if abs(self.ride_u) > DECK_HALF + 2 or abs(((b.angle + 180) % 360) - 180) > 70:
             self.dismount()                                 # walked off the end / board tipped over
@@ -423,7 +453,8 @@ class Spider:
         s = self.shot
         if s is not None and self.anchor is None:
             nx, ny = s['x'] + s['gh'], s['y'] + s['gv']
-            hit = self.world.raycast(s['x'], s['y'], nx, ny)
+            own = (self.riding.key,) if self.riding is not None else ()     # never the board under the feet
+            hit = self.world.raycast(s['x'], s['y'], nx, ny, skip=own)
             if hit:
                 hx, hy, key = hit
                 self.anchor = (hx, hy)              # attach; retract set: pull (VALIDATED W1)

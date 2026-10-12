@@ -412,7 +412,8 @@ class App:
         if self.controls:
             inp.hm = ('right' in self.held) - ('left' in self.held)
             inp.vm = ('down' in self.held) - ('up' in self.held)
-            j = 'jump' in self.held or ('up' in self.held and self.spider.cling is None)
+            j = 'jump' in self.held or ('up' in self.held and self.spider.cling is None
+                                        and self.spider.weaver.rope is None)
             inp.jump_pressed = j and not self.jump_latch
             self.jump_latch = j
             inp.grapple = 'web' in self.held or self.mouse_web

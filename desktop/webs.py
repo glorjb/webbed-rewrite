@@ -38,6 +38,8 @@ TAUT_GAIN = 4.0            # DESKTOP (user choice): tension keeps rising with st
                            # webs and cobwebs stay tense under load instead of sagging into deep Vs as the game's
                            # capped formula would
 MASS_SPIDER = m.player_mass_kg()
+MIN_ROPE = 16.0            # shortest swing rope (px)
+REEL_SPD = 3.0             # px/step: W / S shorten / lengthen the swing rope (DESKTOP)
 
 
 class End:
@@ -186,6 +188,7 @@ class Weaver:
         self.shot = None            # {'x','y','gh','gv','travelled','stage'} while a weave shot flies
         self.a = None               # Node of the first point while the button is held
         self._a_on_web = False
+        self.rope = None            # length (px) of the strand the spider hangs on while weaving (swinging)
         self.was = False
         self.events = []            # ('made', strand) / ('snap', strand, reason)
 
@@ -289,13 +292,15 @@ class Weaver:
         s = self.shot
         if s is not None:
             nx, ny = s['x'] + s['gh'], s['y'] + s['gv']
-            hit = world.raycast(s['x'], s['y'], nx, ny)
+            own = (sp.riding.key,) if getattr(sp, 'riding', None) is not None else ()
+            hit = world.raycast(s['x'], s['y'], nx, ny, skip=own)
             if hit:
                 node, on_web = self.node_at_hit(hit[0], hit[1], hit[2], world)
                 if on_web:                                   # attached onto a web: connector threads branch out
                     self.sprout(node, set())
                 if s['stage'] == 'a':
                     self.a, self._a_on_web = node, on_web
+                    self.rope = max(MIN_ROPE, math.hypot(sp.x - node.x, sp.y - node.y))
                 elif self.a is not None:
                     self._finish(node, on_web)
                 self.shot = None
@@ -308,6 +313,8 @@ class Weaver:
                     self.shot = None
         if self.a is not None and not self.a.alive:
             self.a = None
+        if self.a is None or not inp.weave:
+            self.rope = None
         self.simulate(sp, world)
         world.set_source(SOURCE, self.colliders())
 
