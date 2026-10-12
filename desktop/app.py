@@ -126,16 +126,18 @@ class Overlay(QtWidgets.QWidget):
 
     def paintEvent(self, e):
         p = QtGui.QPainter(self)
-        p.setCompositionMode(QtGui.QPainter.CompositionMode_Source)
-        # control mode: a fill of alpha 1 (invisible) makes the whole monitor receive mouse clicks
-        p.fillRect(e.rect(), QtGui.QColor(0, 0, 0, 1 if self.appctl.controls else 0))
-        p.setCompositionMode(QtGui.QPainter.CompositionMode_SourceOver)
-        p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform, False)
-        d = self.dpr()
-        p.scale(1 / d, 1 / d)
-        p.translate(-self.mon['rect'][0], -self.mon['rect'][1])
-        self.appctl.paint_scene(p)
-        p.end()
+        try:
+            p.setCompositionMode(QtGui.QPainter.CompositionMode_Source)
+            # control mode: a fill of alpha 1 (invisible) makes the whole monitor receive mouse clicks
+            p.fillRect(e.rect(), QtGui.QColor(0, 0, 0, 1 if self.appctl.controls else 0))
+            p.setCompositionMode(QtGui.QPainter.CompositionMode_SourceOver)
+            p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform, False)
+            d = self.dpr()
+            p.scale(1 / d, 1 / d)
+            p.translate(-self.mon['rect'][0], -self.mon['rect'][1])
+            self.appctl.paint_scene(p)
+        finally:
+            p.end()                                   # always close the painter, or every later paint fails
 
 
 class App:
@@ -589,7 +591,8 @@ class App:
             e = sp.anchor_end
             if e is not None:
                 p.drawText(QtCore.QPointF(sp.anchor[0] * S + 8, sp.anchor[1] * S - 8),
-                           'anchor %s' % (e.frame or e.key or 'fixed',))
+                           'anchor %s' % (getattr(e, 'frame', None) or getattr(e, 'key', None)
+                                          or ('web node' if hasattr(e, 'wrap') else 'fixed'),))
         if sp.grounded:
             p.setPen(QtGui.QColor(255, 255, 0))
             p.drawText(QtCore.QPointF((sp.x - 20) * S, (sp.y + 24) * S), 'on %s' % (sp.ground_id,))
