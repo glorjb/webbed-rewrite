@@ -77,6 +77,7 @@ class World:
         self.stamp = {}                # source -> time of the last update
         self.filter = None             # optional filter(source, colliders) -> colliders (visual check)
         self.obstacles = {}            # key -> (l, t, r, b): rectangles webs bend round (windows)
+        self.boards = []               # desktop.skateboard.Skateboard instances
         self.web_pull = {}             # window id -> (fx, fy) N: pull of the webs attached to it
         self.frames = {}               # source -> (origin x, origin y, scroll x, scroll y) game px: page coordinates
                                        # of a page / app source, so web ends survive scrolling and re-rendering

@@ -31,6 +31,7 @@ from desktop import winenv as WE              # noqa: E402
 from desktop.spider import Spider, World, Input, LEGSPAN   # noqa: E402
 from desktop.browser_bridge import BrowserSource          # noqa: E402
 from desktop import uia_source as UIA                      # noqa: E402
+from desktop import skateboard as SK                       # noqa: E402
 from desktop import vision as VIS                          # noqa: E402
 from desktop import screencap as CAP                       # noqa: E402
 
@@ -41,7 +42,8 @@ GWL_EXSTYLE = -20
 WS_EX_TRANSPARENT, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE = 0x20, 0x80000, 0x80, 0x08000000
 WM_HOTKEY = 0x0312
 MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x1, 0x2, 0x4000
-HOTKEYS = {1: ('C', 'controls'), 2: ('Q', 'quit'), 3: ('S', 'summon'), 4: ('D', 'debug')}
+HOTKEYS = {1: ('C', 'controls'), 2: ('Q', 'quit'), 3: ('S', 'summon'), 4: ('D', 'debug'), 5: ('B', 'board')}
+MAX_BOARDS = 3
 SWP_NOZORDER, SWP_NOACTIVATE = 0x4, 0x10
 WINDOW_REFRESH_MS = 100
 WIN_MASS_KG = 2.0          # DESKTOP: how heavy a window is for webs / the grapple
@@ -51,7 +53,8 @@ WIN_DAMP = 0.85            # DESKTOP: per-frame velocity damping (windows slide,
 K = QtCore.Qt
 KEYMAP = {K.Key_A: 'left', K.Key_Left: 'left', K.Key_D: 'right', K.Key_Right: 'right', K.Key_Space: 'jump',
           K.Key_W: 'up', K.Key_Up: 'up', K.Key_E: 'web', K.Key_F: 'web', K.Key_Shift: 'web',
-          K.Key_S: 'down', K.Key_Down: 'down', K.Key_Q: 'weave', K.Key_X: 'clear_webs'}
+          K.Key_S: 'down', K.Key_Down: 'down', K.Key_Q: 'weave', K.Key_X: 'clear_webs', K.Key_T: 'trick',
+          K.Key_B: 'board'}
 
 
 def dashed(color, width):
@@ -152,9 +155,12 @@ class App:
             self.node = SP.load_sprites(assets, ['sWebNode'], QtGui.QPixmap)['sWebNode']
             cs = SP.load_sprites(assets, ['sCursor', 'sCursorLarge'], QtGui.QPixmap)
             self.cursor_spr = (cs['sCursor'], cs['sCursorLarge'])
+            bs = SP.load_sprites(assets, ['sSkateboard', 'sSkateboardWheel'], QtGui.QPixmap)
+            self.board_spr = (bs['sSkateboard'], bs['sSkateboardWheel'])
         except (KeyError, FileNotFoundError):
             self.node = None
             self.cursor_spr = None
+            self.board_spr = None
         self.cross = None                            # crosshair: eases toward the predicted web hit (lerp, L170)
         self.mouse = None
         self.mons = WE.monitors()
@@ -325,10 +331,22 @@ class App:
                       len(self.vision.verdicts), sum(1 for v in self.vision.verdicts.values() if v[0]),
                       self.vision.last_ms, (' ERROR ' + self.vision.error) if self.vision.error else ''), flush=True)
             self.update_all()
+        elif what == 'board':
+            self.spawn_board()
         elif what == 'summon':
             c = self.cursor_game()
             self.spider = Spider(self.world, x=c[0], y=c[1], weaver=self.spider.weaver)
             self.update_all()
+
+    def spawn_board(self):
+        """A skateboard drops at the mouse cursor (Ctrl+Alt+B, or B in control mode); at most MAX_BOARDS."""
+        c = self.cursor_game()
+        self.world.boards.append(SK.Skateboard(c[0], c[1]))
+        while len(self.world.boards) > MAX_BOARDS:
+            old = self.world.boards.pop(0)
+            if self.spider.riding is old:
+                self.spider.dismount()
+        self.update_all()
 
     def set_controls(self, on):
         """Control mode is the deliberate interaction mode: the overlays take keyboard AND mouse (click = web) on
@@ -400,6 +418,10 @@ class App:
             inp.grapple = 'web' in self.held or self.mouse_web
             inp.down = 'down' in self.held
             inp.weave = 'weave' in self.held or self.mouse_weave
+            inp.trick = 'trick' in self.held
+            if 'board' in self.held:
+                self.held.discard('board')
+                self.spawn_board()
             if 'clear_webs' in self.held:
                 self.spider.weaver.clear(self.world)
                 self.update_all()
@@ -409,6 +431,7 @@ class App:
         self.pull_windows()
         stepped = False
         while self.acc >= 1 / 60:
+            self.step_boards(inp)
             self.spider.step(inp)
             inp.jump_pressed = False
             self.acc -= 1 / 60
@@ -436,6 +459,18 @@ class App:
             if now - self.fps_t >= 1:
                 self.fps = self.fps_frames / (now - self.fps_t)
                 self.fps_frames, self.fps_t = 0, now
+
+    def step_boards(self, inp):
+        """Skateboards: the rider's weight presses on the deck where it stands; the rider's input pushes."""
+        sp = self.spider
+        for b in self.world.boards:
+            hm = 0
+            if sp.riding is b:
+                hm = inp.hm
+                if b.ground_factor > 0:                      # the rider presses on a supported board only
+                    b.apply_force(0.0, SK.m.player_mass_kg() * SK.m.GRAVITY_MPS2[1], sp.x, sp.y + 11)
+            b.step(self.world, push_hm=hm)
+        self.world.set_source(SK.SOURCE, [c for b in self.world.boards for c in b.colliders()])
 
     def pull_windows(self):
         """Webs (and the grapple) pull windows: each window is a heavy body (WIN_MASS) with Coulomb friction; when the
@@ -536,6 +571,8 @@ class App:
             ys = [v for ln in lines for v in (ln[1], ln[3])]
             r = r.united(QtCore.QRectF(min(xs) * S - 12, min(ys) * S - 12, (max(xs) - min(xs)) * S + 24,
                                        (max(ys) - min(ys)) * S + 24))
+        for b in self.world.boards:
+            r = r.united(QtCore.QRectF((b.x - 24) * S, (b.y - 24) * S, 48 * S, 48 * S))
         for c in (self.cross, self.mouse):
             if c and self.controls:
                 r = r.united(QtCore.QRectF((c[0] - 36) * S, (c[1] - 36) * S, 72 * S, 72 * S))
@@ -629,6 +666,12 @@ class App:
             self.paint_debug(p)
         pen = QtGui.QPen(QtGui.QColor(255, 255, 255, int(255 * 0.95)), max(1.0, S * 0.75))   # web_colour / web_alpha
         p.setPen(pen)
+        for b in self.world.boards:                    # skateboards: original deck and wheel sprites
+            if self.board_spr:
+                for lx, ly in SK.WHEELS:
+                    ox, oy = SK.rot(lx, ly, b.angle)
+                    self.draw(p, self.board_spr[1], 0, b.x + ox, b.y + oy, 1, 1, b.wheel_rot)
+                self.draw(p, self.board_spr[0], 0, b.x, b.y, 1, 1, b.angle)
         lines = sp.weaver.lines() + sp.weaver.strand(sp)
         grapple_end = sp.anchor or ((sp.shot['x'], sp.shot['y']) if sp.shot else None)
         if grapple_end:
@@ -672,7 +715,7 @@ class App:
             p.setFont(f)
             rect = QtCore.QRectF((sp.x - 120) * S, (sp.y - LEGSPAN - 30) * S, 240 * S, 14 * S)
             p.fillRect(rect.adjusted(40 * S, 0, -40 * S, 0), QtGui.QColor(0, 0, 0, 120))
-            p.drawText(rect, K.AlignCenter, 'A/D walk  Space jump  L-click grapple  R-click weave  X clear  Esc')
+            p.drawText(rect, K.AlignCenter, 'A/D walk  Space jump  L grapple  R weave  B board  T trick  Esc')
 
 
 def main(argv=None):

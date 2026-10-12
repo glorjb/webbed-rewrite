@@ -552,5 +552,67 @@ class ClimbWrapPull(unittest.TestCase):
         self.assertGreater(fx, 3.0)                                   # pulls the window to the right (N)
         self.assertAlmostEqual(fy, 0.0, delta=0.5)
 
+
+class Skateboarding(unittest.TestCase):
+    def setup(self, width=1600):
+        from desktop import skateboard as SK
+        w = C.World([(0, 0, width, 500)])
+        b = SK.Skateboard(300, 400)
+        w.boards = [b]
+        sp = Spider(w, x=40, y=489)
+
+        def step(inp):
+            if sp.riding is b and b.ground_factor > 0:
+                b.apply_force(0, MASS * 10, sp.x, sp.y + 11)
+            b.step(w, push_hm=inp.hm if sp.riding is b else 0)
+            w.set_source('board', b.colliders())
+            sp.step(inp)
+        return SK, w, b, sp, step
+
+    def test_board_rests_flat_on_both_wheels(self):
+        SK, w, b, sp, step = self.setup()
+        for _ in range(120):
+            step(Input())
+        self.assertAlmostEqual(b.angle, 0.0, delta=0.5)
+        self.assertEqual(b.ground_factor, 1.0)
+        self.assertAlmostEqual(b.y + SK.WHEELS[0][1] + SK.WHEEL_R, 500.0, delta=0.6)   # wheels on the floor
+
+    def test_ride_push_and_top_speed(self):
+        SK, w, b, sp, step = self.setup()
+        for _ in range(120):
+            step(Input())
+        sp.x, sp.y, sp.vx, sp.vy = 300, 450, 0, 0
+        for _ in range(60):
+            step(Input())
+        self.assertIs(sp.riding, b)                                       # landed on the deck: riding
+        i = Input()
+        i.hm = 1
+        for _ in range(60):
+            step(i)
+        self.assertAlmostEqual(b.vx / 60, SK.MAX_RIDE_SPD, delta=0.4)
+        self.assertIs(sp.riding, b)
+        self.assertAlmostEqual(sp.vx, b.vx, delta=30)                     # the rider moves with the board
+
+    def test_ollie_kickflip_and_land_back_on(self):
+        SK, w, b, sp, step = self.setup()
+        for _ in range(120):
+            step(Input())
+        sp.x, sp.y, sp.vx, sp.vy = 300, 450, 0, 0
+        for _ in range(60):
+            step(Input())
+        i = Input()
+        i.jump_pressed = True
+        step(i)
+        self.assertIsNone(sp.riding)
+        self.assertLess(sp.vy, -200)
+        i = Input()
+        i.trick = True
+        step(i)
+        self.assertGreater(b.spin, 0)
+        for _ in range(150):
+            step(Input())
+        self.assertAlmostEqual((b.angle + 180) % 360 - 180, 0.0, delta=2.0)   # one full turn, wheels down
+        self.assertIs(sp.riding, b)                                       # landed back on it
+
 if __name__ == '__main__':
     unittest.main()

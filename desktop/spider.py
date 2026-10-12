@@ -51,6 +51,7 @@ class Input:
         self.down = False             # DESKTOP: hold to drop through one-way platforms
         self.weave = False            # hold to weave a permanent web (desktop/webs.py)
         self.vm = 0                   # -1 up / +1 down (climbing strands)
+        self.trick = False            # T: kickflip the board just ollied off (DESKTOP)
         self.grapple = False
         self.aim = (0.0, 0.0)
 
@@ -92,6 +93,9 @@ class Spider:
         self.drop = 0               # frames left of dropping through one-way platforms
         self.land_speed = 0.0       # downward speed (px/s) of the last landing, for one frame (plucks webs)
         self.cling = None           # key of the steep strand the spider is climbing (web walking on any angle)
+        self.riding = None          # Skateboard the spider rides (riding_skateboard)
+        self.ride_u = 0.0           # rider position along the deck (board-local x)
+        self.ollied = None          # (board, frames left) after an ollie: the trick window
         self.cling_cd = 0           # frames before it can grab a strand again (after jumping off)
         self.forces = {}            # last step's force components (N), for tests and the debug view
         self.legs = [Leg(s, k) for k in range(4) for s in (-1, 1)]
@@ -198,6 +202,19 @@ class Spider:
             self.coyote = 0
         self.update_grapple(inp)
         self.weaver.step(self, inp, self.world)
+        if self.riding is not None:
+            self.ride(inp)
+            self.animate()
+            return
+        if self.ollied is not None:
+            board, left = self.ollied
+            if inp.trick and board.spin <= 0 and not self.grounded:
+                board.spin = 360.0                          # DESKTOP kickflip: the board comes up with the rider
+                board.x, board.y = self.x, self.y + R + 4    # and spins once under its feet
+                board.vx, board.vy, board.w = self.vx, self.vy, 0.0
+                self.ollied = None
+            if self.ollied is not None:
+                self.ollied = (board, left - 1) if left > 1 else None
         if self.cling_cd > 0:
             self.cling_cd -= 1
         if self.cling is None and not self.grounded and self.cling_cd == 0:
@@ -224,6 +241,10 @@ class Spider:
         self.land_speed = max(0.0, vy_before) if self.grounded and not was_grounded else 0.0
         if self.drop > 0:
             self.drop -= 1
+        if self.grounded and isinstance(self.ground_id, tuple) and self.ground_id[0] == 'board':
+            board = next((b for b in getattr(self.world, 'boards', []) if b.key == self.ground_id), None)
+            if board is not None and board.rider is None:
+                self.mount(board)
         if was_grounded and not self.grounded:
             self.coyote = COYOTE
         elif self.coyote > 0:
@@ -231,6 +252,50 @@ class Spider:
         if inp.hm:
             self.facing = 1 if inp.hm > 0 else -1
         self.animate()
+
+    # ------------------------------------------------------------------ skateboard (riding_skateboard)
+    def mount(self, board):
+        from desktop.skateboard import rot
+        self.riding = board
+        board.rider = self
+        dx, dy = self.x - board.x, self.y - board.y
+        c, s = math.cos(math.radians(board.angle)), math.sin(math.radians(board.angle))
+        self.ride_u = max(-5.0, min(5.0, dx * c - dy * s))      # stand between the wheels (-8 .. 7)
+
+    def dismount(self):
+        if self.riding is not None:
+            self.riding.rider = None
+        self.riding = None
+
+    def ride(self, inp):
+        """Riding: the spider stands on the deck (tilting with the board, ground_angle = board angle); its own
+        walking is scaled by 0.125 (RECOVERED); the board does the moving (Skateboard.step gets the input).
+        Jumping off adds the board's velocity, and the board takes the reaction impulse under the rider's feet
+        (L1324-L1339): an ollie."""
+        from desktop.skateboard import rot, RIDER_WALK, DECK_TOP, DECK_HALF
+        b = self.riding
+        # the rider stands still on the deck: its scaled walking (x RIDER_WALK) only nudges, the board moves
+        if abs(self.ride_u) > DECK_HALF + 2 or abs(((b.angle + 180) % 360) - 180) > 70:
+            self.dismount()                                 # walked off the end / board tipped over
+            self.grounded = False
+            return
+        ox, oy = rot(self.ride_u, DECK_TOP - R, b.angle)
+        self.x, self.y = b.x + ox, b.y + oy
+        self.vx, self.vy = b.point_velocity(self.x, self.y)
+        self.tilt = -b.angle if abs(b.angle) < 90 else self.tilt
+        self.grounded, self.ground_id = True, b.key
+        if inp.hm:
+            self.facing = 1 if inp.hm > 0 else -1
+        if inp.jump_pressed:
+            nx, ny = rot(0.0, -1.0, b.angle)                 # off the deck, along its normal
+            jx, jy = nx * JUMP_PXPS + inp.hm * 40.0, ny * JUMP_PXPS
+            self.vx += jx
+            self.vy += jy
+            b.apply_impulse(-jx * MASS, -jy * MASS, self.x, self.y + R)   # reaction: rider mass x dv
+            self.dismount()
+            self.grounded = False
+            self.ollied = (b, 30)
+            self.coyote = 0
 
     # ------------------------------------------------------------------ climbing strands (web walking, any angle)
     def _strands(self):

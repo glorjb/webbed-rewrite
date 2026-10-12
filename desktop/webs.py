@@ -379,6 +379,8 @@ class Weaver:
                 wid = str(n.end.key[1]).split('.')[0]
             elif n.end is not None and n.end.frame and n.end.frame.startswith('uia:'):
                 wid = n.end.frame.split(':')[1]                  # a web on an app's element pulls that window
+            elif n.end is not None and n.end.key is not None and n.end.key[0] == 'board':
+                wid = 'board:%s' % str(n.end.key[1]).split('.')[0]   # webs pull skateboards too
             if wid is not None:
                 f = world.web_pull.get(wid, (0.0, 0.0))
                 world.web_pull[wid] = (f[0] + n.fx, f[1] + n.fy - NODE_MASS * m.GRAVITY_MPS2[1])
