@@ -181,6 +181,22 @@ def client_rect(hwnd):
     return (pt.x, pt.y, pt.x + r.right, pt.y + r.bottom)
 
 
+SWP_NOSIZE, SWP_NOZORDER, SWP_NOACTIVATE, SWP_ASYNCWINDOWPOS = 0x1, 0x4, 0x10, 0x4000
+
+
+def move_window(hwnd, x, y):
+    """Move a top-level window (physical px) without resizing, activating it or changing its z-order. The frame
+    rectangle used here is the DWM one; the window rectangle may include invisible resize borders, so the move is
+    applied as a delta."""
+    cur = _frame(hwnd)
+    r = wintypes.RECT()
+    if not cur or not user32.GetWindowRect(hwnd, ctypes.byref(r)):
+        return False
+    dx, dy = x - cur[0], y - cur[1]
+    return bool(user32.SetWindowPos(hwnd, None, r.left + dx, r.top + dy, 0, 0,
+                                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS))
+
+
 def foreground():
     return int(user32.GetForegroundWindow() or 0)
 

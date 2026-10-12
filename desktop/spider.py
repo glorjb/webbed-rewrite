@@ -50,6 +50,7 @@ class Input:
         self.jump_pressed = False
         self.down = False             # DESKTOP: hold to drop through one-way platforms
         self.weave = False            # hold to weave a permanent web (desktop/webs.py)
+        self.vm = 0                   # -1 up / +1 down (climbing strands)
         self.grapple = False
         self.aim = (0.0, 0.0)
 
@@ -90,6 +91,8 @@ class Spider:
         self.inside = set()         # boxes that contained the centre (ignored until left)
         self.drop = 0               # frames left of dropping through one-way platforms
         self.land_speed = 0.0       # downward speed (px/s) of the last landing, for one frame (plucks webs)
+        self.cling = None           # key of the steep strand the spider is climbing (web walking on any angle)
+        self.cling_cd = 0           # frames before it can grab a strand again (after jumping off)
         self.forces = {}            # last step's force components (N), for tests and the debug view
         self.legs = [Leg(s, k) for k in range(4) for s in (-1, 1)]
         self.walk_phase = 0.0
@@ -195,6 +198,14 @@ class Spider:
             self.coyote = 0
         self.update_grapple(inp)
         self.weaver.step(self, inp, self.world)
+        if self.cling_cd > 0:
+            self.cling_cd -= 1
+        if self.cling is None and not self.grounded and self.cling_cd == 0:
+            self.grab_strand()
+        if self.cling is not None:
+            self.climb(inp)
+            self.animate()
+            return
         self.cling_to_web()
         self.forces = self.compose_forces(inp)
         fx = sum(v[0] for v in self.forces.values())
@@ -220,6 +231,70 @@ class Spider:
         if inp.hm:
             self.facing = 1 if inp.hm > 0 else -1
         self.animate()
+
+    # ------------------------------------------------------------------ climbing strands (web walking, any angle)
+    def _strands(self):
+        return list(self.world.sources.get('webs', {}).values())
+
+    def _nearest_strand(self, x, y, reach, exclude=None):
+        best = None
+        for c in self._strands():
+            if c.key == exclude:
+                continue
+            g = c.geom
+            ex, ey = g[2] - g[0], g[3] - g[1]
+            L2 = ex * ex + ey * ey or 1e-9
+            u = max(0.0, min(1.0, ((x - g[0]) * ex + (y - g[1]) * ey) / L2))
+            d = math.hypot(g[0] + ex * u - x, g[1] + ey * u - y)
+            if d <= reach and (best is None or d < best[0]):
+                best = (d, c, u)
+        return best
+
+    def grab_strand(self):
+        """In the air, touching a steep strand (one that is not walkable from above) grabs it."""
+        hit = self._nearest_strand(self.x, self.y, R)
+        if hit is not None and hit[1].kind == 'anchor':
+            self.cling = hit[1].key
+            self.vx = self.vy = 0.0
+
+    def climb(self, inp):
+        """Web walking on a steep strand (oPlayer_Step_0 L1286 target webwalk_spd along the strand, gravity
+        cancelled L1192): the spider moves along the strand in the input direction; at a junction it carries on
+        onto the strand that best follows the input; Space jumps off. DESKTOP structure."""
+        c = self.world.get(self.cling)
+        if c is None:                                     # strand split / replaced: take the nearest one
+            hit = self._nearest_strand(self.x, self.y, R)
+            if hit is None:
+                self.cling = None
+                return
+            c = hit[1]
+            self.cling = c.key
+        if inp.jump_pressed:
+            self.cling = None
+            self.cling_cd = 15
+            self.vy = -JUMP_PXPS
+            self.vx = inp.hm * 120.0
+            return
+        g = c.geom
+        ex, ey = g[2] - g[0], g[3] - g[1]
+        L = math.hypot(ex, ey) or 1e-9
+        ux, uy = ex / L, ey / L
+        u = max(0.0, min(1.0, ((self.x - g[0]) * ux + (self.y - g[1]) * uy) / L))
+        ix, iy = inp.hm, inp.vm
+        along = ix * ux + iy * uy
+        step = m.WEBWALK_SPD * (1 if along > 0.2 else -1 if along < -0.2 else 0)
+        u2 = u + step / L
+        if u2 < 0 or u2 > 1:                              # at the strand's end: carry on along a connected strand
+            px, py = (g[0], g[1]) if u2 < 0 else (g[2], g[3])
+            nxt = self._nearest_strand(px, py, 3.0, exclude=c.key)
+            if nxt is not None:
+                self.cling = nxt[1].key
+                self.x, self.y = px, py
+                return
+            u2 = max(0.0, min(1.0, u2))
+        self.x, self.y = g[0] + ex * u2, g[1] + ey * u2
+        self.vx = self.vy = 0.0
+        self.grounded = False
 
     def cling_to_web(self):
         """Standing on a strand, the spider clings to it (web walking, gravity cancelled: L1192) while the strand

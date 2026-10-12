@@ -44,10 +44,13 @@ MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x1, 0x2, 0x4000
 HOTKEYS = {1: ('C', 'controls'), 2: ('Q', 'quit'), 3: ('S', 'summon'), 4: ('D', 'debug')}
 SWP_NOZORDER, SWP_NOACTIVATE = 0x4, 0x10
 WINDOW_REFRESH_MS = 100
+WIN_MASS_KG = 2.0          # DESKTOP: how heavy a window is for webs / the grapple
+WIN_FRICTION_N = 3.0       # DESKTOP: pull below this does not move a window
+WIN_DAMP = 0.85            # DESKTOP: per-frame velocity damping (windows slide, then stop)
 
 K = QtCore.Qt
 KEYMAP = {K.Key_A: 'left', K.Key_Left: 'left', K.Key_D: 'right', K.Key_Right: 'right', K.Key_Space: 'jump',
-          K.Key_W: 'jump', K.Key_Up: 'jump', K.Key_E: 'web', K.Key_F: 'web', K.Key_Shift: 'web',
+          K.Key_W: 'up', K.Key_Up: 'up', K.Key_E: 'web', K.Key_F: 'web', K.Key_Shift: 'web',
           K.Key_S: 'down', K.Key_Down: 'down', K.Key_Q: 'weave', K.Key_X: 'clear_webs'}
 
 
@@ -184,6 +187,7 @@ class App:
         self.uia_sources = set()
         self.uia_tops = set()
         self.last_debug_paint = 0.0
+        self.win_vel, self.win_rem = {}, {}
 
     @staticmethod
     def screen_for(qapp, mo):
@@ -285,19 +289,23 @@ class App:
         self.uia_sources, self.uia_tops = live, tops_used
 
     def rebuild_windows(self):
-        """Outer-window fallback: every visible, non-maximised application window is a solid box, except browser
-        windows whose page content is a collider source: those keep only a one-way platform on their top edge."""
+        """Every visible, non-maximised application window: its top and bottom edges are one-way ledges (stand on
+        top, jump up through the bottom into the window and stand inside on it), its sides are web anchors, and its
+        rectangle is an obstacle webs bend round. DESKTOP."""
         from desktop import colliders as CL
-        cols = []
+        cols, obstacles = [], {}
         for t in self.tops:
             if t['maximized'] or t['tool']:
                 continue
-            r = tuple(v / self.K for v in t['rect'])
-            if t['hwnd'] in self.browser.matched_tops or t['hwnd'] in self.uia_tops:
-                cols.append(CL.platform(t['hwnd'], 'windows', r[0], r[1], r[2], r[1]))
-            else:
-                cols.append(CL.box(t['hwnd'], 'windows', *r))
+            l, tp, r, b = (v / self.K for v in t['rect'])
+            h = t['hwnd']
+            cols.append(CL.platform('%d.t' % h, 'windows', l, tp, r, tp))
+            cols.append(CL.platform('%d.b' % h, 'windows', l, b, r, b))
+            cols.append(CL.Collider('%d.l' % h, 'windows', 'anchor', (l, tp, l, b)))
+            cols.append(CL.Collider('%d.r' % h, 'windows', 'anchor', (r, tp, r, b)))
+            obstacles[('windows', '%d.t' % h)] = (l, tp, r, b)
         self.world.set_source('windows', cols)
+        self.world.obstacles = obstacles
 
     # ------------------------------------------------------------------ input
     def hotkey(self, what):
@@ -383,7 +391,8 @@ class App:
         self.update_crosshair(inp.aim)
         if self.controls:
             inp.hm = ('right' in self.held) - ('left' in self.held)
-            j = 'jump' in self.held
+            inp.vm = ('down' in self.held) - ('up' in self.held)
+            j = 'jump' in self.held or ('up' in self.held and self.spider.cling is None)
             inp.jump_pressed = j and not self.jump_latch
             self.jump_latch = j
             inp.grapple = 'web' in self.held or self.mouse_web
@@ -395,6 +404,7 @@ class App:
         docs = {h: r['doc'] for h, r in self.uia.snapshot().items() if r.get('doc')}
         if self.browser.update(self.tops, self.viewports, docs):
             self.rebuild_windows()
+        self.pull_windows()
         stepped = False
         while self.acc >= 1 / 60:
             self.spider.step(inp)
@@ -424,6 +434,60 @@ class App:
             if now - self.fps_t >= 1:
                 self.fps = self.fps_frames / (now - self.fps_t)
                 self.fps_frames, self.fps_t = 0, now
+
+    def pull_windows(self):
+        """Webs (and the grapple) pull windows: each window is a heavy body (WIN_MASS) with Coulomb friction; when the
+        pull beats friction it slides, moved with SetWindowPos (no resize, no activation, no z-order change).
+        Never: maximised windows, our overlays, or a window while the mouse button is held outside control mode
+        (the user may be dragging it). DESKTOP."""
+        pulls = dict(getattr(self.world, 'web_pull', {}) or {})
+        sp = self.spider
+        e = sp.anchor_end
+        if e is not None and getattr(e, 'key', None) and e.key[0] == 'windows' and sp.forces.get('grapple'):
+            gx, gy = sp.forces['grapple']
+            wid = str(e.key[1]).split('.')[0]
+            f = pulls.get(wid, (0.0, 0.0))
+            pulls[wid] = (f[0] - gx, f[1] - gy)
+        if not self.controls and user32.GetAsyncKeyState(0x01) & 0x8000:
+            self.win_vel = {}
+            return
+        vel = getattr(self, 'win_vel', {})
+        tops = {str(t['hwnd']): t for t in self.tops if not t['maximized'] and not t['tool']}
+        h = 1 / 60
+        for wid in set(vel) | set(pulls):
+            t = tops.get(wid)
+            if t is None:
+                vel.pop(wid, None)
+                continue
+            fx, fy = pulls.get(wid, (0.0, 0.0))
+            vx, vy = vel.get(wid, (0.0, 0.0))
+            f = math.hypot(fx, fy)
+            if f <= WIN_FRICTION_N and math.hypot(vx, vy) < 1.0:
+                vel.pop(wid, None)
+                continue
+            if f > 0:                                        # friction opposes the pull
+                k = max(0.0, f - WIN_FRICTION_N) / f
+                fx, fy = fx * k, fy * k
+            vx = (vx + fx / WIN_MASS_KG / 0.03 * h) * WIN_DAMP
+            vy = (vy + fy / WIN_MASS_KG / 0.03 * h) * WIN_DAMP
+            vel[wid] = (vx, vy)
+            dx, dy = vx * h * self.K, vy * h * self.K        # game px -> physical px
+            acc = self.win_rem.get(wid, (0.0, 0.0))
+            dx, dy = dx + acc[0], dy + acc[1]
+            ix, iy = int(dx), int(dy)
+            self.win_rem[wid] = (dx - ix, dy - iy)
+            if ix or iy:
+                l, tp, r, b = t['rect']
+                work = next((mo['work'] for mo in self.mons
+                             if mo['rect'][0] <= (l + r) / 2 <= mo['rect'][2] and mo['rect'][1] <= (tp + b) / 2 <= mo['rect'][3]),
+                            self.mons[0]['work'])
+                nx = min(max(l + ix, work[0] - (r - l) + 80), work[2] - 80)
+                ny = min(max(tp + iy, work[1]), work[3] - 40)
+                if WE.move_window(int(wid), nx, ny):
+                    t['rect'] = (nx, ny, nx + (r - l), ny + (b - tp))
+        self.win_vel = vel
+        if vel:
+            self.rebuild_windows()
 
     def update_crosshair(self, aim):
         """Where a web shot toward the mouse would land now (first surface within max_weave_dist); the big crosshair

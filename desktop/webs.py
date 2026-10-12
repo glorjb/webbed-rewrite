@@ -88,6 +88,7 @@ class Node:
         self.fx_ext = self.fy_ext = 0.0  # external force this frame (grapple pull)
         self.end = end                   # End when attached to a surface, None when free (physics body)
         self.alive = True
+        self.wrap = None                 # (obstacle key, corner index) when the node is a strand bent round a corner
 
     def update(self, world):
         """Grapple-anchor interface: True while the node exists."""
@@ -124,6 +125,47 @@ class Strand:
         t = max(0.0, min(1.0, ((x - ax) * ex + (y - ay) * ey) / L2))
         px, py = ax + ex * t, ay + ey * t
         return math.hypot(px - x, py - y), t, (px, py)
+
+
+def _inside(r, x, y, pad=1.5):
+    return r[0] - pad <= x <= r[2] + pad and r[1] - pad <= y <= r[3] + pad
+
+
+def _seg_hits_rect(x1, y1, x2, y2, r, shrink=1.0):
+    """Does the segment pass through the inside of rectangle r (shrunk by `shrink`)?"""
+    l, t, rr, b = r[0] + shrink, r[1] + shrink, r[2] - shrink, r[3] - shrink
+    if l >= rr or t >= b:
+        return False
+    t0, t1 = 0.0, 1.0
+    dx, dy = x2 - x1, y2 - y1
+    for p, d, lo, hi in ((x1, dx, l, rr), (y1, dy, t, b)):
+        if abs(d) < 1e-12:
+            if p <= lo or p >= hi:
+                return False
+            continue
+        a, c = (lo - p) / d, (hi - p) / d
+        if a > c:
+            a, c = c, a
+        t0, t1 = max(t0, a), min(t1, c)
+        if t0 >= t1:
+            return False
+    return True
+
+
+def _wrap_corner(x1, y1, x2, y2, r):
+    """(index, (x, y)) of the corner of r the strand bends round: the corner farthest from the cut line on the
+    side with fewer corners (the short way round), nudged 1 px outward."""
+    corners = [(r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])]
+    ex, ey = x2 - x1, y2 - y1
+    side = [(cx - x1) * ey - (cy - y1) * ex for cx, cy in corners]
+    pos = [i for i, v in enumerate(side) if v > 0]
+    neg = [i for i, v in enumerate(side) if v <= 0]
+    group = pos if 0 < len(pos) <= len(neg) or not neg else neg
+    i = max(group, key=lambda k: abs(side[k]))
+    cx, cy = corners[i]
+    ox = -1.0 if i in (0, 3) else 1.0
+    oy = -1.0 if i in (0, 1) else 1.0
+    return i, (cx + ox, cy + oy)
 
 
 def _cross(p1, p2, p3, p4):
@@ -287,8 +329,9 @@ class Weaver:
             if n.end is not None:
                 n.x, n.y = n.end.x, n.end.y
         load = None                                          # the spider's half weight on the strand it walks
-        if sp.grounded and isinstance(sp.ground_id, tuple) and sp.ground_id[0] == SOURCE:
-            st = self.strand_by_key(sp.ground_id)
+        key = sp.cling if getattr(sp, 'cling', None) else (sp.ground_id if sp.grounded else None)
+        if isinstance(key, tuple) and key[0] == SOURCE:
+            st = self.strand_by_key(key)
             if st is not None:
                 d, t, _ = st.closest(sp.x, sp.y + 11)
                 w = 0.5 * MASS_SPIDER * m.GRAVITY_MPS2[1]       # oPlayer_Step_0 L1159-L1169
@@ -328,8 +371,18 @@ class Weaver:
                 n.vy = (n.vy + n.fy / NODE_MASS / m.M_PER_PX * h) * damp
                 n.x += n.vx * h
                 n.y += n.vy * h
+        world.web_pull = {}                                  # window id -> (fx, fy) N: webs pull windows
         for n in self.nodes:
             n.fx_ext = n.fy_ext = 0.0
+            wid = None
+            if n.end is not None and n.end.key is not None and n.end.key[0] == 'windows':
+                wid = str(n.end.key[1]).split('.')[0]
+            elif n.end is not None and n.end.frame and n.end.frame.startswith('uia:'):
+                wid = n.end.frame.split(':')[1]                  # a web on an app's element pulls that window
+            if wid is not None:
+                f = world.web_pull.get(wid, (0.0, 0.0))
+                world.web_pull[wid] = (f[0] + n.fx, f[1] + n.fy - NODE_MASS * m.GRAVITY_MPS2[1])
+        self.wrap_corners(world)
         keep = []
         for s in self.strands:
             cl = s.current()
@@ -351,6 +404,47 @@ class Weaver:
                 w = world.work_of(n.x, n.y)
                 n.x, n.y = min(max(n.x, w[0]), w[2]), min(max(n.y, w[1]), w[3])
                 n.vx = n.vy = 0.0
+
+    # ------------------------------------------------------------------ wrapping round corners
+    def wrap_corners(self, world):
+        """A strand that would cut through a window bends round the window's corner (a node on the corner that
+        follows the window); it unwraps when the straight line no longer passes through the window. DESKTOP."""
+        obstacles = getattr(world, 'obstacles', {})
+        if not obstacles:
+            return
+        for s in list(self.strands):
+            if s not in self.strands:
+                continue
+            for key, r in obstacles.items():
+                if _inside(r, s.a.x, s.a.y) or _inside(r, s.b.x, s.b.y):
+                    continue
+                if not _seg_hits_rect(s.a.x, s.a.y, s.b.x, s.b.y, r):
+                    continue
+                corner = _wrap_corner(s.a.x, s.a.y, s.b.x, s.b.y, r)
+                cx, cy = corner[1]
+                n = Node(cx, cy, End(cx, cy, key, world))
+                n.wrap = (key, corner[0])
+                self.nodes.append(n)
+                l1 = math.hypot(cx - s.a.x, cy - s.a.y)
+                l2 = math.hypot(s.b.x - cx, s.b.y - cy)
+                tot = max(1e-6, l1 + l2)
+                self.strands.remove(s)
+                self.strands += [Strand(s.a, n, s.length * l1 / tot), Strand(n, s.b, s.length * l2 / tot)]
+                break
+        for n in [n for n in self.nodes if n.wrap]:            # unwrap
+            ss = [s for s in self.strands if n in (s.a, s.b)]
+            if len(ss) != 2:
+                continue
+            p = ss[0].a if ss[0].b is n else ss[0].b
+            q = ss[1].a if ss[1].b is n else ss[1].b
+            r = obstacles.get(n.wrap[0])
+            if r is not None and _seg_hits_rect(p.x, p.y, q.x, q.y, r):
+                continue
+            for s in ss:
+                self.strands.remove(s)
+            self.strands.append(Strand(p, q, ss[0].length + ss[1].length))
+            n.alive = False
+        self.nodes = [n for n in self.nodes if n.alive]
 
     def colliders(self):
         out = []

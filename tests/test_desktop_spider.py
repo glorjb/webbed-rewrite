@@ -471,5 +471,86 @@ class Weaving(unittest.TestCase):
         new = [(k, l, t + 7, r, b + 7) for k, l, t, r, b in old]                     # content 7 px lower
         self.assertEqual(U.scroll_shift(old, new), 7)
 
+
+class ClimbWrapPull(unittest.TestCase):
+    def fixed(self, wv, ax, ay, bx, by):
+        from desktop.webs import Node, End
+        a, b = Node(ax, ay, End(ax, ay)), Node(bx, by, End(bx, by))
+        wv.nodes += [a, b]
+        return wv.connect(a, b)
+
+    def window_world(self, rect, key='9.t'):
+        w = world()
+        l, t, r, b = rect
+        w.set_source('windows', [C.platform('9.t', 'windows', l, t, r, t), C.platform('9.b', 'windows', l, b, r, b),
+                                 C.Collider('9.l', 'windows', 'anchor', (l, t, l, b)),
+                                 C.Collider('9.r', 'windows', 'anchor', (r, t, r, b))])
+        w.obstacles = {('windows', key): rect}
+        return w
+
+    def test_climb_a_vertical_strand(self):
+        w = world()
+        sp = Spider(w, x=380, y=489)
+        self.fixed(sp.weaver, 400, 60, 400, 480)                      # a vertical strand
+        settle(sp, Input())
+        i = Input()
+        i.jump_pressed, i.hm = True, 1
+        sp.step(i)
+        i.jump_pressed = False
+        for _ in range(30):
+            sp.step(i)
+            if sp.cling:
+                break
+        self.assertIsNotNone(sp.cling)                                # grabbed it in the air
+        y0 = sp.y
+        i = Input()
+        i.vm = -1                                                     # climb up
+        settle(sp, i, 40)
+        self.assertLess(sp.y, y0 - 40 * m.WEBWALK_SPD * 0.9)          # webwalk_spd 3 px/step upward
+        self.assertAlmostEqual(sp.x, 400.0, delta=0.5)
+        i = Input()
+        i.jump_pressed = True
+        sp.step(i)
+        self.assertIsNone(sp.cling)                                   # Space jumps off
+
+    def test_jump_up_through_a_window_bottom_and_stand_inside(self):
+        w = self.window_world((200, 300, 600, 460))
+        sp = Spider(w, x=400, y=489)
+        settle(sp, Input())
+        i = Input()
+        i.jump_pressed = True                                         # floor at 500, window bottom at 460
+        sp.step(i)
+        settle(sp, Input(), 120)
+        self.assertEqual(sp.ground_id, ('windows', '9.b'))            # inside the window, on its bottom edge
+
+    def test_strand_wraps_round_a_window_corner_and_unwraps(self):
+        w = self.window_world((300, 200, 500, 400))
+        sp = Spider(w, x=40, y=489)
+        wv = sp.weaver
+        self.fixed(wv, 250, 150, 550, 300)                            # cuts through the window's top-right
+        sp.step(Input())
+        wraps = [n for n in wv.nodes if n.wrap]
+        self.assertEqual(len(wraps), 1)
+        self.assertAlmostEqual((wraps[0].x, wraps[0].y), (501.0, 199.0))   # bent round the top-right corner
+        self.assertEqual(len(wv.strands), 2)
+        w.obstacles = {('windows', '9.t'): (300, 290, 500, 400)}      # the window moved down out of the way
+        w.set_source('windows', [C.platform('9.t', 'windows', 300, 290, 500, 290)])
+        sp.step(Input())
+        self.assertEqual([n for n in wv.nodes if n.wrap], [])
+        self.assertEqual(len(wv.strands), 1)
+
+    def test_webs_pull_the_window_they_hang_on(self):
+        w = self.window_world((300, 200, 500, 400))
+        sp = Spider(w, x=40, y=489)
+        from desktop.webs import Node, End
+        a = Node(500, 300, End(500, 300, ('windows', '9.r'), w))
+        b = Node(750, 300, End(750, 300))
+        sp.weaver.nodes += [a, b]
+        sp.weaver.connect(a, b)                                       # spun taut toward the right
+        sp.step(Input())
+        fx, fy = w.web_pull['9']
+        self.assertGreater(fx, 3.0)                                   # pulls the window to the right (N)
+        self.assertAlmostEqual(fy, 0.0, delta=0.5)
+
 if __name__ == '__main__':
     unittest.main()
