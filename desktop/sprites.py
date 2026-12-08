@@ -1,12 +1,12 @@
 """Original Webbed sprites, loaded at run time from the user's LOCAL extraction (never copied into the repository).
 
-Default location: C:\\Users\\profe\\DesktopPlaygroundLocal\\extracted\\webbed_7679547 (override with env DP_ASSETS or
+Default location: %USERPROFILE%\\DesktopPlaygroundLocal\\extracted\\webbed_7679547 (override with env DP_ASSETS or
 --assets). Expects sprites.json (UndertaleModTool export metadata) and sprites/<name>_<frame>.png.
 """
 import json
 import os
 
-DEFAULT_ASSETS = r'C:\Users\profe\DesktopPlaygroundLocal\extracted\webbed_7679547'
+DEFAULT_ASSETS = os.path.join(os.path.expanduser('~'), 'DesktopPlaygroundLocal', 'extracted', 'webbed_7679547')
 
 # Skin 0 sprite set (set_spider_skin L15: sprite indices 273, 268, 274, 270, 271, 267 -> names via data.win)
 SKIN0 = {'head': 'sSpider_head_shoot', 'head_eat': 'sSpider_head_eat', 'head_top': 'sSpider_head_top',

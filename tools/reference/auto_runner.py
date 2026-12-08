@@ -32,7 +32,7 @@ from autoref.driver import AbortRun, Watchdog  # noqa: E402
 from autoref.provider import GameLost         # noqa: E402
 from autoref.scenarios import SCENARIOS, SUITE_ORDER, SUITES, ScenarioFailure  # noqa: E402
 
-DEFAULT_ROOT = os.environ.get('DP_CAPTURES', r'C:\Users\profe\DesktopPlaygroundLocal\captures')
+DEFAULT_ROOT = os.environ.get('DP_CAPTURES', os.path.join(os.path.expanduser('~'), 'DesktopPlaygroundLocal', 'captures'))
 
 
 def parse(argv=None):

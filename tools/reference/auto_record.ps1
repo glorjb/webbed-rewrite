@@ -71,7 +71,7 @@ param(
     [switch]$NoTests,
     [switch]$NoMouseFailsafe,
     [int]$Retries = 1,
-    [string]$CaptureRoot = "C:\Users\profe\DesktopPlaygroundLocal\captures"
+    [string]$CaptureRoot = "$env:USERPROFILE\DesktopPlaygroundLocal\captures"
 )
 $ErrorActionPreference = 'Stop'
 $runner = Join-Path $PSScriptRoot 'auto_runner.py'

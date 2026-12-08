@@ -21,7 +21,7 @@ recovered model and later reconstruction can be regression-tested against it
   - web nodes, and skateboards (pose, velocity).
 
   It does not read your keyboard, apart from the three hotkeys below.
-- Output: `C:\Users\profe\DesktopPlaygroundLocal\captures\<scenario>_<time>\` (numbers only, outside the repo).
+- Output: `%USERPROFILE%\DesktopPlaygroundLocal\captures\<scenario>_<time>\` (numbers only, outside the repo).
 
 Hotkeys while recording (the game still receives the keys):
 
@@ -198,7 +198,7 @@ code agrees.
 
 **If a scenario fails,** run this on the failed recording and send the output. It's short text, so you don't need
 to export the capture:
-`python tools\reference\diagnose_capture.py "C:\Users\profe\DesktopPlaygroundLocal\captures_failed\<session>"`
+`python tools\reference\diagnose_capture.py "%USERPROFILE%\DesktopPlaygroundLocal\captures_failed\<session>"`
 
 It prints:
 - the runner's reason and measurements;
@@ -208,7 +208,7 @@ It prints:
 - a frame table around every moment the spider lost its footing.
 
 For the first M2 failure:
-`python tools\reference\diagnose_capture.py "C:\Users\profe\DesktopPlaygroundLocal\captures_failed\M2_walk_flat_20261011-041930"`
+`python tools\reference\diagnose_capture.py "%USERPROFILE%\DesktopPlaygroundLocal\captures_failed\M2_walk_flat_20261011-041930"`
 
 For each scenario the runner:
 1. waits until the spider is ready;
@@ -282,7 +282,7 @@ The probe also confirms it saw every shot (`frames with a shot NOT captured` mus
 
    Tests **skip** only for scenarios you haven't recorded. They **fail** if a recorded capture is unusable
    (with the reason) or if the original game disagrees with the recovered model.
-   Delete unusable session folders from `C:\Users\profe\DesktopPlaygroundLocal\captures` before re-running.
+   Delete unusable session folders from `%USERPROFILE%\DesktopPlaygroundLocal\captures` before re-running.
 
 Short recordings are fine. For M3, a few seconds with one or more jumps is enough, as long as each
 jump starts and ends on the ground during the recording.

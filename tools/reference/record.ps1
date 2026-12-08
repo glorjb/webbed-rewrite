@@ -11,13 +11,13 @@
              Exit code 0 only when ready to record (in a level, player body readable).
   -Scenario  record a session: F9 start/stop, F10 marker, Ctrl+F12 finish. Validated automatically after.
   -Validate  list all captures and whether each is usable.
-  Captures go to C:\Users\profe\DesktopPlaygroundLocal\captures (outside the repository).
+  Captures go to %USERPROFILE%\DesktopPlaygroundLocal\captures (outside the repository).
 #>
 param(
     [string]$Scenario,
     [switch]$Check,
     [switch]$Validate,
-    [string]$CaptureRoot = "C:\Users\profe\DesktopPlaygroundLocal\captures"
+    [string]$CaptureRoot = "$env:USERPROFILE\DesktopPlaygroundLocal\captures"
 )
 $ErrorActionPreference = 'Stop'
 $probe = Join-Path $PSScriptRoot 'webbed_probe.py'

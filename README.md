@@ -1,0 +1,179 @@
+# Desktop Playground
+
+**The spider from *Webbed* (2021), loose on your Windows desktop.**
+
+It walks on your windows, jumps between monitors, grapples onto buttons and images inside apps and web pages,
+spins webs between windows, drags them around, climbs its own threads, swings, and rides a skateboard. The physics
+isn't approximated by eye. It is recovered from the original game's compiled code and checked against recordings of
+the real game.
+
+> This is a fan project. It is not affiliated with Sbug Games, and **it contains no assets from *Webbed***. You
+> need your own copy of the game; the sprites are read at runtime from a local extraction that never enters this
+> repository.
+
+---
+
+## What it does
+
+| | |
+|---|---|
+| 🕷️ **Lives on top of everything** | One transparent, always-on-top, click-through overlay per monitor. Your mouse and keyboard still reach your apps until you take control. |
+| 🪟 **Windows are terrain** | Window tops are floors, sides are walls, and the bottom edge is a one-way ledge, so the spider can jump up *into* a window. Windows it stands on carry it when you move them. |
+| 🧭 **Sees inside apps** | Buttons, images, list items and text blocks become platforms and anchor points. Read from the app's own structure (Windows UI Automation), not from screen pixels. |
+| 🌐 **Sees inside web pages** | An optional browser extension sends element *rectangles only* (no text, no URLs) for exact, scroll-perfect platforms in Chrome, Edge, Opera and Brave. |
+| 🎯 **Grapple like the game** | Hold to shoot a web at the cursor and get pulled. Two crosshairs: one at the mouse, one where the web will actually hit. |
+| 🕸️ **Weave real webs** | Aim between two points to string a thread. Threads are taut, join where they cross, sprout connector strands to nearby webs, bend around window corners, and **pull windows** when loaded. |
+| 🧗 **Climb and swing** | Climb steep threads, swing on the weave strand, reel in and out. |
+| 🛹 **Skateboard** | The original board's deck and wheel geometry: push, ollie, kickflip, and get towed by your own grapple. |
+| 🖥️ **Multi-monitor, high DPI** | Every monitor gets its own overlay; the spider crosses where monitors meet. |
+| 📜 **Scroll-proof** | Webs anchored to a page or app stay pinned to the content as you scroll. |
+
+## Quick start
+
+Requirements: Windows 10/11, Python 3.11+ and a copy of *Webbed* (Steam app 1390350).
+
+```powershell
+pip install PySide6 comtypes numpy pywin32
+```
+
+**1. Extract the sprites from your own copy (once).** Using
+[UndertaleModTool](https://github.com/UnderminersTeam/UndertaleModTool)'s CLI and the script in this repository,
+write them to a folder *outside* the repo:
+
+```powershell
+$env:DP_OUT = "$env:USERPROFILE\DesktopPlaygroundLocal\extracted\webbed_7679547"
+UndertaleModCli load "C:\Program Files (x86)\Steam\steamapps\common\Webbed\data.win" -s tools\extract\ExportWebbed.csx
+```
+
+That folder is the default; point elsewhere with `--assets <folder>` or the `DP_ASSETS` environment variable.
+
+**2. Run it** from the repository root:
+
+```powershell
+python -m desktop
+```
+
+The spider drops onto your taskbar. Press **Ctrl+Alt+C** to take control.
+
+## Controls
+
+**Global hotkeys** (always active, never sent to other programs):
+
+| Keys | Action |
+|---|---|
+| `Ctrl+Alt+C` | Control mode on / off |
+| `Ctrl+Alt+S` | Summon the spider to the mouse cursor |
+| `Ctrl+Alt+B` | Drop a skateboard at the cursor (up to 3) |
+| `Ctrl+Alt+D` | Debug view: show every collider and where it came from |
+| `Ctrl+Alt+Q` | Quit |
+
+**In control mode** the overlays capture keyboard and mouse on every monitor. `Esc` hands them back.
+
+| Input | Action |
+|---|---|
+| `A` `D` / `←` `→` | Walk (in the air: steer) |
+| `Space` | Jump |
+| `W` / `↑`, `S` / `↓` | Climb a thread, reel the swing rope in / out; `S` also drops through a ledge |
+| **Hold left mouse** (or `E`, `F`, `Shift`) | Grapple at the cursor |
+| **Hold right mouse** (or `Q`) | Weave a permanent web; release to fix the second end |
+| `X` | Clear all webs |
+| `B` | Skateboard at the cursor |
+| `T` | Kickflip (in the air, after an ollie) |
+
+### Command-line options
+
+| Option | Meaning |
+|---|---|
+| `--scale 3` | Screen pixels per game pixel (the game's art is drawn at this zoom) |
+| `--assets <dir>` | Location of the extracted sprites |
+| `--controls` | Start in control mode |
+| `--debug` | Start with the debug view on |
+| `--no-uia` | Don't read app/page structure (windows only; lowest CPU) |
+| `--vision` | Experimental: screen-pixel checks and visual rectangle detection (more CPU) |
+
+## Browser extension (optional)
+
+UI Automation already finds page elements in most browsers. The extension makes them exact and updates them
+on every scroll. It sends **only rectangles and a coarse kind** (image / link / button…) to `127.0.0.1`. It never
+reads text, URLs, form values, cookies or history, and never changes the page.
+
+```powershell
+python browser\install_bridge.py
+```
+
+Then load `browser\extension` as an unpacked extension (Developer mode) and reload your tabs. Full details,
+privacy notes and troubleshooting are in [browser/README.md](browser/README.md).
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph Sources
+        W[Top-level windows<br/>Win32]
+        U[Apps & pages<br/>UI Automation]
+        B[Web pages<br/>browser extension]
+    end
+    W --> WD[World<br/>boxes · one-way ledges · anchors]
+    U --> WD
+    B -->|127.0.0.1:47811| WD
+    WD --> S[Spider<br/>recovered Webbed physics, 60 Hz]
+    WD --> N[Web network<br/>taut strands · junctions · corner wrap]
+    WD --> K[Skateboard<br/>rigid body]
+    N -->|tension| WM[Window dragging]
+    S --> O[Per-monitor overlays<br/>PySide6, click-through]
+    N --> O
+    K --> O
+```
+
+Every detector produces the same kind of collider (solid box, one-way platform, or web-only anchor), so the spider,
+webs and skateboard don't care whether a ledge is a window, a toolbar button or an image on a web page.
+
+### Faithful to the original
+
+The game is a GameMaker YYC build: its logic is compiled to native code, so there is no bytecode to decompile.
+The physics constants and formulas were recovered by lifting the compiled code and reading the game's object data,
+then checked against frame-by-frame recordings of the running game:
+
+- gravity 10 m/s² at 0.03 m/px, quadratic drag, Box2D-style 60 Hz integration;
+- walking force, friction and the terminal speed of 3.194 px/frame;
+- jump impulse, air steering, the grapple's pull curve (including close range) and web tension and breaking rules;
+- the skateboard's deck, wheels, densities, damping and push forces.
+
+Anything that is a desktop invention rather than recovered behaviour is marked `DESKTOP` or `APPROX` in the
+source. The full record is in [docs/P1_REVERSE_ENGINEERING.md](docs/P1_REVERSE_ENGINEERING.md).
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| [`desktop/`](desktop) | The desktop app: overlays, spider, webs, skateboard, colliders, window / UIA / browser sources |
+| [`sim/webbed_model.py`](sim/webbed_model.py) | The recovered physics model, shared by the app and the tests |
+| [`browser/`](browser) | MV3 extension, native-messaging host and installer |
+| [`tests/`](tests) | Unit tests, plus regression tests against reference recordings |
+| [`tools/recon/`](tools/recon) | Analysis tools for the YYC executable (function tables, lifter, Ghidra labels) |
+| [`tools/reference/`](tools/reference) | Read-only recorder that captures the real game's physics for comparison |
+| [`tools/extract/`](tools/extract) | UndertaleModTool export script |
+| [`docs/`](docs) | Recon notes, reverse-engineering log, reference test procedure, symbol inventories |
+
+## Tests
+
+```powershell
+python -m unittest discover -s tests
+```
+
+Tests that compare against recordings of the original game are skipped when no captures are present.
+
+## Status
+
+A working prototype, under active development. Next up:
+
+- [ ] Tuning pass from live play (web stiffness, window drag, CPU use of the app scanner)
+- [ ] The game's exact spider leg and body animation, sounds and particles
+- [ ] Ride skateboards found in pictures; draw your own ramps
+- [ ] One-click launcher, settings panel, start with Windows, saved webs
+
+## Legal
+
+*Webbed* and its art, sound and code belong to Sbug Games. This repository contains only original code, the
+measured facts and numbers needed for compatibility, and tools that operate on a copy of the game you own. It ships no
+game assets and no decompiled game code; `.gitignore` keeps extractions and lifted code out of the repository.

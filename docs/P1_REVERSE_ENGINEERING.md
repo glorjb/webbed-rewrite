@@ -48,7 +48,7 @@ Nothing in this document is claimed to be behaviourally faithful until the corre
 | `tools/recon/ghidra/ApplyYYCLabels.java` | pushes labels into Ghidra; decompiles by name, `@addr` or `in0xADDR` (containing function) |
 
 Lifted pseudo-GML and Ghidra output are derived from the game's code, so they stay **local**
-(`C:\Users\profe\DesktopPlaygroundLocal\work\gml2\`). The repo contains only tools, facts and tests.
+(`%USERPROFILE%\DesktopPlaygroundLocal\work\gml2\`). The repo contains only tools, facts and tests.
 
 **Lifter validation.** Every physics-critical line below was decoded by hand from the assembly and compared
 with the lifter output. Doing this found **five lifter bugs**, all fixed:

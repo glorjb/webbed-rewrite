@@ -1,7 +1,7 @@
 """Discover, validate and load reference captures recorded by tools/reference/webbed_probe.py (v3).
 
 Captures are measurements (numbers only) of the original game. They live OUTSIDE the repository:
-default C:\\Users\\profe\\DesktopPlaygroundLocal\\captures, override with env DP_CAPTURES.
+default %USERPROFILE%\\DesktopPlaygroundLocal\\captures, override with env DP_CAPTURES.
 Each session directory is '<SCENARIO-ID>_<name>_<timestamp>', e.g. M3_jump_in_place_20261011-022345,
 containing segment_NN.jsonl (one fast-lane row per game frame) and segment_NN_webs.jsonl (web records).
 
@@ -13,7 +13,7 @@ import json
 import math
 import os
 
-CAPTURE_ROOT = os.environ.get('DP_CAPTURES', r'C:\Users\profe\DesktopPlaygroundLocal\captures')
+CAPTURE_ROOT = os.environ.get('DP_CAPTURES', os.path.join(os.path.expanduser('~'), 'DesktopPlaygroundLocal', 'captures'))
 MIN_COVERAGE = 0.90
 MAX_TORN = 0.05
 
