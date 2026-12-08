@@ -600,3 +600,29 @@ retract key is confirmed; W3 (permanent webs) → `W5_weave_line`, `W5_weave_sna
   instances). The probe watches the instance after the web run's end (`poll_web_run`, one read per frame) and
   reports web-layer instances with ids above the largest seen. Offline tests: `tests/test_probe_new_instances.py`.
   Not yet confirmed live.
+
+## 12. Spider drawing: `draw_spider` leg gait (desktop animation)
+
+`draw_spider` (0x579e50) holds its foot logic in `switch (foot_mode)`, compiled by YYC as a loop over a static
+table of five case values followed by `jmp [eax*4 + 0x1439598]`. `yyclift2` does not follow indirect jumps, so the
+case bodies (source lines L517-L774) were lifted separately from the table's entries:
+0 ground 0x5a16af (L518), webwalk 0x5a22c0 (L626), grapple 0x5a20b3 (L672), air 0x5a2202 (L709),
+water 0x5a2016 (L758).
+
+Recovered (ground walking, case at 0x5a16af):
+- foot record `feet[i] = [x, y, target_x, target_y, up, surface, dist, angle]`; a planted foot stores its surface
+  instance and the distance / angle to it, so it rides moving surfaces;
+- hips: `lerp(abdomen, head, head_lerp) + xoff/yoff(0, 3, tilt)`, `head_lerp = map_range(i, 0, 3, 0.25, 1)` for
+  legs 0-3 and `map_range(i, 4, 7, 1, 0.25)` for legs 4-7 (L490-L496);
+- a planted foot steps when its target is > 8 px away and no foot of the other gait group (`i mod 2`) is up, or
+  when it is > 32 px away; it rises `xoff(0, 8, ground_angle)` and eases in (`lerp 0.25`); a travelling foot eases
+  by 0.5 and then by `random_range(0.2, 0.5)` each frame and lands within 5 px (impact particles, footstep);
+- `feet_up` = gait group of a lifted foot among legs 0-3, else -1 (L864-L869);
+- leg length drawn `min(legspan, dist)` (L811); skin 0: legspan 30, hipspan 10, `bent_legs` 0 (straight legs),
+  abradius 8, abheight 3 (`set_spider_skin`);
+- the drawn tilt is `round_to(..., 5)` (L880).
+
+Not yet recovered: the per-leg reach `local_378` (L499-L504: from legspan, hipspan, head_lerp and
+`map_range(i, 4, 7, 3, 0)`; the operator helpers 0x42f570 `+`, 0x4160c0 `- int`, 0x421770 `*`, 0x410410 `-`,
+0x433c50 `/ double` are identified, operand order is not), the abdomen / head offsets with breathing (L80-L96),
+and the exact air / web / grapple foot targets.

@@ -654,7 +654,7 @@ class App:
         if self.controls:
             hud = tuple((q(c[0]), q(c[1])) if c else None for c in (self.cross, self.mouse))
         reach = sp.walk_phase if sp.grounded and abs(sp.vx) > 5 else None
-        return (q(sp.x), q(sp.y), q(sp.tilt), sp.facing, sp.shoot_anim, reach, legs, lines, nodes, boards, shot,
+        return (q(sp.x), q(sp.y), sp.draw_tilt(), sp.facing, sp.shoot_anim, reach, legs, lines, nodes, boards, shot,
                 anchor, self.controls, hud, self.debug_boxes)
 
     def scene_rect(self):
@@ -791,7 +791,7 @@ class App:
                 self.draw(p, self.cursor_spr[1], 0, self.cross[0], self.cross[1], 0.5, 0.5)
             if self.mouse:
                 self.draw(p, self.cursor_spr[0], 0, self.mouse[0], self.mouse[1], 0.5, 0.5)
-        tilt = sp.tilt
+        tilt = sp.draw_tilt()                         # snapped to 5 degrees like the game (L880)
         c, s = math.cos(math.radians(tilt)), math.sin(math.radians(tilt))
 
         def rot(dx, dy):

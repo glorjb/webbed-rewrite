@@ -671,6 +671,66 @@ class Swinging(unittest.TestCase):
         self.assertGreater(b.vx / 60, 3.0)                             # towed toward the wall
 
 
+class Gait(unittest.TestCase):
+    """Ground walking as recovered from draw_spider foot_mode 0 (L518-L625, L864-L869)."""
+
+    def walker(self):
+        sp = Spider(world(), x=200, y=500 - R)
+        settle(sp, Input(), 30)
+        return sp
+
+    def test_idle_feet_stay_planted(self):
+        sp = self.walker()
+        before = [tuple(l.foot) for l in sp.legs]
+        settle(sp, Input(), 60)
+        self.assertEqual(before, [tuple(l.foot) for l in sp.legs])
+        self.assertTrue(all(l.planted and not l.up for l in sp.legs))
+
+    def test_only_one_gait_group_lifts_at_a_time(self):
+        sp = self.walker()
+        inp = Input()
+        inp.hm = 1
+        groups_seen, steps = set(), 0
+        for _ in range(240):
+            sp.step(inp)
+            lifted = {l.group for l in sp.legs if l.up and l.index < 4}
+            self.assertLessEqual(len(lifted), 1)                      # L864-L869: one feet_up group among legs 0..3
+            groups_seen |= lifted
+            steps += len(sp.footsteps)
+        self.assertEqual(groups_seen, {0, 1})                         # both groups take turns
+        self.assertGreater(steps, 8)                                  # feet land: footstep events for sound
+
+    def test_planted_foot_waits_until_target_is_8px_away(self):
+        sp = self.walker()
+        leg = sp.legs[0]
+        foot = tuple(leg.foot)
+        sp.x += 7.0                                                   # target moves < 8 px: foot stays
+        sp.animate()
+        self.assertEqual(tuple(leg.foot), foot)
+        sp.x += 3.0                                                   # now > 8 px: it lifts and heads out
+        sp.animate()
+        self.assertTrue(any(l.up for l in sp.legs))
+
+    def test_planted_foot_rides_its_surface(self):
+        w = world(colliders=[C.platform('p', 'test', 100, 300, 400, 300)])
+        sp = Spider(w, x=200, y=300 - R)
+        settle(sp, Input(), 30)
+        planted = [l for l in sp.legs if l.on and l.on[0] == ('test', 'p')]
+        self.assertTrue(planted)
+        leg = planted[0]
+        fx, fy = leg.foot
+        w.set_source('test', [C.platform('p', 'test', 104, 298, 404, 298)])   # the window moved
+        sp.animate()
+        self.assertAlmostEqual(leg.foot[0], fx + 4, places=6)
+        self.assertAlmostEqual(leg.foot[1], fy - 2, places=6)
+
+    def test_drawn_tilt_snaps_to_5_degrees(self):
+        sp = self.walker()
+        for t, want in ((0.0, 0.0), (2.4, 0.0), (2.6, 5.0), (-7.4, -5.0), (13.0, 15.0)):
+            sp.tilt = t
+            self.assertEqual(sp.draw_tilt(), want)
+
+
 class Efficiency(unittest.TestCase):
     """CPU cuts must not change results: the analytic room edge equals per-sample stepping; hidden windows and
     fullscreen monitors are recognised."""

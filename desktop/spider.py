@@ -12,6 +12,7 @@ Provenance tags used below:
 """
 import math
 import os
+import random
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'sim'))
@@ -62,8 +63,15 @@ from desktop.colliders import World, resolve_circle  # noqa: E402,F401  (re-expo
 class Leg:
     def __init__(self, side, rank):
         self.side, self.rank = side, rank          # side -1 left / +1 right, rank 0 (front) .. 3
+        # the game's leg index i (draw_spider L490-L493): one side 0..3 runs abdomen -> head, the other 4..7 head ->
+        # abdomen; head_lerp places the hip along the body, i mod 2 is the gait group
+        self.index = 3 - rank if side < 0 else 4 + rank
+        self.head_lerp = 1.0 - 0.25 * rank
+        self.group = self.index % 2
         self.foot = [0.0, 0.0]
         self.planted = False
+        self.up = False                            # feet[i][4]: lifted, travelling to its target
+        self.on = None                             # (collider key, dx, dy): planted foot rides that surface
         self.step_from = None
         self.step_to = None
         self.step_t = 0.0
@@ -102,16 +110,34 @@ class Spider:
         self.walk_phase = 0.0
         self.aim = (self.x, self.y - 50)
         self.local = world.near(self.x, self.y, LEGSPAN + 40)
+        self.feet_up = -1
+        self.footsteps = []           # (x, y, speed) of feet that landed this step: footstep sounds, particles
         for leg in self.legs:
-            leg.foot = list(self.rest_foot(leg))
+            leg.foot = list(self.ground_target(leg))
             leg.planted = True
 
     # ------------------------------------------------------------------ geometry
+    def body_points(self):
+        """(abx, aby, headx, heady): abdomen and head centres. Offsets APPROX (the breathing / speed terms of
+        draw_spider L80-L96 are not recovered yet)."""
+        c, s = math.cos(math.radians(self.tilt)), math.sin(math.radians(self.tilt))
+
+        def rot(dx, dy):
+            return self.x + dx * c + dy * s, self.y - dx * s + dy * c
+        ab = rot(-self.facing * 3, -6)
+        hd = rot(self.facing * 1.5, -5)
+        return ab[0], ab[1], hd[0], hd[1]
+
     def hip(self, leg):
-        return self.x + leg.side * (HIPSPAN / 2) * (0.4 + 0.2 * leg.rank), self.y - 1      # APPROX
+        """draw_spider L495-L496 (RECOVERED): lerp(abdomen, head, head_lerp) + xoff/yoff(0, 3, tilt)."""
+        abx, aby, hx, hy = self.body_points()
+        s, c = math.sin(math.radians(self.tilt)), math.cos(math.radians(self.tilt))
+        return lerp(abx, hx, leg.head_lerp) + 3 * s, lerp(aby, hy, leg.head_lerp) + 3 * c
 
     def rest_x(self, leg):
-        return self.x + leg.side * (9 + 5.4 * (3 - leg.rank))                               # APPROX
+        """APPROX reach from the leg's own hip: front legs furthest (as map_range(i, 4, 7, 3, 0) on L504 orders
+        them), short enough that a planted foot can trail 8 px before the leg (legspan 30) is fully stretched."""
+        return self.hip(leg)[0] + leg.side * (6 + 4.5 * (3 - leg.rank))
 
     def rest_foot(self, leg):
         hx, hy = self.hip(leg)
@@ -478,32 +504,15 @@ class Spider:
         self.tilt = lerp(self.tilt, target_tilt, 0.2)                    # tilt_acc 0.2 (RECOVERED), target APPROX
         v = self.vx / m.ROOM_SPEED
         self.walk_phase += abs(v) * 0.35
+        self.footsteps = []
         for leg in self.legs:
             hx, hy = self.hip(leg)
             if self.grounded:
-                if leg.step_to is not None:
-                    leg.step_t += 1.0 / 4
-                    t = min(1.0, leg.step_t)
-                    leg.foot[0] = lerp(leg.step_from[0], leg.step_to[0], t)
-                    leg.foot[1] = lerp(leg.step_from[1], leg.step_to[1], t) - math.sin(t * math.pi) * 4
-                    if t >= 1.0:
-                        leg.step_to = None
-                    continue
-                rx, ry = self.rest_foot(leg)
-                tx = rx + v * 6                                           # land ahead by half a gait cycle
-                s = self.world.surface_below(tx, hy - 2, R + 8, self.local)
-                ty = s[0] if s else ry
-                if not s:
-                    tx = rx
-                group = (leg.rank + (leg.side > 0)) % 2                   # alternating tetrapod gait
-                off = abs(leg.foot[0] - tx) > 5 or abs(leg.foot[1] - ty) > 3
-                if off and (abs(v) < 0.3 or (self.frame // 4) % 2 == group or not leg.planted):
-                    leg.step_from = tuple(leg.foot)
-                    leg.step_to = (tx, ty)
-                    leg.step_t = 0.0 if leg.planted else 0.5
-                leg.planted = True
+                self.ground_foot(leg)
             else:
                 leg.planted = False
+                leg.up = True
+                leg.on = None
                 leg.step_to = None
                 dx = leg.side * (8 + 5 * (3 - leg.rank))
                 dy = 6 + 3 * leg.rank if self.anchor is None else -2 + 4 * leg.rank
@@ -513,8 +522,83 @@ class Spider:
                 leg.foot[1] = lerp(leg.foot[1], ty, 0.35)
             ddx, ddy = leg.foot[0] - hx, leg.foot[1] - hy
             dd = math.hypot(ddx, ddy)
-            if dd > LEGSPAN:
+            if dd > LEGSPAN:                                              # min(legspan, dist) (L811)
                 leg.foot[0], leg.foot[1] = hx + ddx * LEGSPAN / dd, hy + ddy * LEGSPAN / dd
+                if leg.on is not None:
+                    o = self._surface_origin(leg.on[0])
+                    if o is not None:
+                        leg.on = (leg.on[0], leg.foot[0] - o[0], leg.foot[1] - o[1])
+        # feet_up (L864-L869): the gait group of a lifted foot among legs 0..3, else -1
+        self.feet_up = -1
+        for leg in self.legs:
+            if leg.index < 4 and leg.up:
+                self.feet_up = leg.group
+
+    # ground walking: draw_spider foot_mode 0 (case at 0x5a16af, source lines L518-L625; RECOVERED except where noted)
+    STEP_DIST = 8          # a planted foot steps when its target is further than this
+    FORCE_STEP_DIST = 32   # ... and always beyond this, whatever the other feet do
+    LIFT = 8               # a stepping foot first rises this far off the surface (xoff(0, 8, ground_angle))
+    LAND_DIST = 5          # a travelling foot within this of its target lands
+
+    def ground_target(self, leg):
+        """Where the foot rests: rest_foot (APPROX reach; the game's per-leg reach local_378 is computed from legspan
+        and map_range(i, 4, 7, 3, 0) on L499-L504, operands not fully recovered) nudged by
+        xoff(sign(reach) * -1.5, 1, ground_angle)."""
+        fx, fy = self.rest_foot(leg)
+        return fx - 1.5 * leg.side, fy
+
+    def _surface_origin(self, key):
+        if key == 'floor' or key is None:
+            return (0.0, 0.0)
+        c = self.world.get(key) if isinstance(key, tuple) else None
+        return c.origin() if c is not None else None
+
+    def _surface_key(self, x, y):
+        s = self.world.surface_below(x, y - 3, 6, self.local)
+        return s[1] if s else None
+
+    def ground_foot(self, leg):
+        feet_up = getattr(self, 'feet_up', -1)
+        tx, ty = self.ground_target(leg)
+        if leg.on is None and not leg.up:                                 # planted (spawn, landing): find its surface
+            key = self._surface_key(*leg.foot)
+            o = self._surface_origin(key)
+            if o is not None:
+                leg.on = (key, leg.foot[0] - o[0], leg.foot[1] - o[1])
+        if leg.on is not None and not leg.up:                             # planted: ride the surface it stands on
+            o = self._surface_origin(leg.on[0])
+            if o is None:
+                leg.up = True                                             # the surface vanished
+            else:
+                leg.foot[0], leg.foot[1] = o[0] + leg.on[1], o[1] + leg.on[2]
+        if leg.up:
+            for k in (0.5, random.uniform(0.2, 0.5)):                     # L58-L59, then random_range(0.2, 0.5)
+                leg.foot[0] = lerp(leg.foot[0], tx, k)                    # (L74-L79): two eases per frame
+                leg.foot[1] = lerp(leg.foot[1], ty, k)
+            leg.step_to = (tx, ty)
+            if math.hypot(leg.foot[0] - tx, leg.foot[1] - ty) <= self.LAND_DIST:
+                leg.foot[0], leg.foot[1] = tx, ty
+                leg.up = False
+                leg.planted = True
+                leg.step_to = None
+                key = self._surface_key(tx, ty)
+                o = self._surface_origin(key)
+                leg.on = (key, tx - o[0], ty - o[1]) if o is not None else None
+                self.footsteps.append((tx, ty, math.hypot(self.vx, self.vy) / m.ROOM_SPEED))   # sound, particles
+            return
+        d = math.hypot(leg.foot[0] - tx, leg.foot[1] - ty)
+        if d > self.STEP_DIST and (feet_up in (-1, leg.group) or d > self.FORCE_STEP_DIST):
+            leg.up = True                                                 # lift: rise off the surface, head out
+            leg.planted = False
+            leg.on = None
+            leg.foot[1] -= self.LIFT
+            leg.foot[0] = lerp(leg.foot[0], tx, 0.25)
+            leg.foot[1] = lerp(leg.foot[1], ty, 0.25)
+            self.feet_up = feet_up = leg.group
+
+    def draw_tilt(self):
+        """The drawn body angle snaps to 5 degree steps (round_to(tilt, 5), L880), like the pixel art."""
+        return round(self.tilt / 5.0) * 5.0
 
     def state(self):
         return 'grapple' if self.anchor else 'air' if not self.grounded else 'walk' if abs(self.vx) > 5 else 'idle'
