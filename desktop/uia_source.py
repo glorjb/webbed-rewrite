@@ -62,6 +62,11 @@ def classify(ct, l, t, r, b, win):
     return None
 
 
+def fully_covered(rect, above):
+    """True when one window higher in the z-order hides `rect` completely (nothing of it can be stood on)."""
+    return any(a[0] <= rect[0] and a[1] <= rect[1] and a[2] >= rect[2] and a[3] >= rect[3] for a in above)
+
+
 def page_children(hwnd):
     out = []
 
@@ -128,6 +133,13 @@ class UIASource:
         for prop in (30001, 30003, 30022):             # BoundingRectangle, ControlType, IsOffscreen
             self.cache.AddProperty(prop)
         self.true = self.ua.CreateTrueCondition()
+        # Filtered on the provider's side: only on-screen elements of the control types classify() can use (and the
+        # document). Same result as walking every element, at a fraction of the cross-process cost.
+        types = (BUTTON, CHECKBOX, IMAGE, HYPERLINK, LISTITEM, EDIT, CUSTOM, GROUP, DOCUMENT)
+        cond = self.ua.CreatePropertyCondition(30003, types[0])
+        for t in types[1:]:
+            cond = self.ua.CreateOrCondition(cond, self.ua.CreatePropertyCondition(30003, t))
+        self.scan_cond = self.ua.CreateAndCondition(self.ua.CreatePropertyCondition(30022, False), cond)
         self.doc_cond = self.ua.CreatePropertyCondition(30003, DOCUMENT)
         self.scroll_cond = self.ua.CreatePropertyCondition(30034, True)          # IsScrollPatternAvailable
 
@@ -178,7 +190,8 @@ class UIASource:
         fg = int(user32.GetForegroundWindow() or 0)
         now = time.monotonic()
         end = time.perf_counter() + SCAN_BUDGET_S
-        order = sorted(targets[:8], key=lambda t: t[0] != fg)      # foreground first
+        hidden = {t[0] for z, t in enumerate(targets) if fully_covered(t[1], [u[1] for u in targets[:z]])}
+        order = sorted([t for t in targets if t[0] not in hidden][:8], key=lambda t: t[0] != fg)   # foreground first
         for hwnd, rect, cls in order:
             if time.perf_counter() > end:
                 break
@@ -206,10 +219,13 @@ class UIASource:
 
     def _scan_window(self, hwnd, rect):
         out, doc = [], None
-        for root in reversed(self._content_roots(hwnd)):   # web page children first
+        roots = self._content_roots(hwnd)
+        for i_root, root in enumerate(roots):
+            if i_root > 0 and doc is not None:
+                break                       # the window's own tree already held the page: don't walk it twice
             try:
                 el = self.ua.ElementFromHandle(ctypes.c_void_p(root))
-                arr = el.FindAllBuildCache(4, self.true, self.cache)          # TreeScope_Descendants
+                arr = el.FindAllBuildCache(4, self.scan_cond, self.cache)     # TreeScope_Descendants
             except Exception:
                 continue
             for i in range(min(arr.Length, 2500)):

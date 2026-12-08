@@ -196,6 +196,8 @@ class App:
         self.uia_tops = set()
         self.last_debug_paint = 0.0
         self.win_vel, self.win_rem = {}, {}
+        self.fs_mons = set()                          # monitors whose overlay is hidden for a fullscreen program
+        self.last_sig = None                          # scene signature of the last repaint
 
     @staticmethod
     def screen_for(qapp, mo):
@@ -252,15 +254,36 @@ class App:
         except OSError:
             return
         self.tops = tops
+        self.set_fullscreen({i for t in tops for i in t.get('fullscreen', ())})
         if self.rect_finder:
             rects = self.rect_finder.snapshot()
             if rects != self._rects_seen:
                 self._rects_seen = rects
                 self.world.set_source('vision', VIS.rect_colliders(rects, self.K))
         if self.use_uia:
-            self.uia.set_targets([(t['hwnd'], t['rect'], t['class']) for t in tops if not t['tool']])
+            self.uia.set_targets([(t['hwnd'], t['rect'], t['class']) for t in tops
+                                  if not t['tool'] and not t.get('fullscreen')])
             self.update_uia()
         self.rebuild_windows()
+
+    def set_fullscreen(self, mons):
+        """Hide the overlay of every monitor a fullscreen window (game, video, presentation) fills, and show it again
+        when that window leaves fullscreen. The spider keeps living; only the drawing on that monitor stops, so
+        nothing of ours sits on top of the fullscreen program."""
+        if mons == self.fs_mons:
+            return
+        for i, o in enumerate(self.overlays):
+            if i in mons and i not in self.fs_mons:
+                o.hide()
+            elif i not in mons and i in self.fs_mons:
+                o.show()
+                o.place()
+                if self.controls:
+                    o.set_click_through(False, activatable=True)
+                o.update()
+        print('fullscreen program on monitor(s) %s: overlay hidden there' % sorted(mons) if mons
+              else 'fullscreen ended: overlays shown', flush=True)
+        self.fs_mons = set(mons)
 
     def visual_filter(self, source, cols):
         """World hook: page / app edges count only where the screen shows an edge (desktop/vision.py)."""
@@ -406,9 +429,14 @@ class App:
         now = time.perf_counter()
         self.acc = min(self.acc + now - self.last_t, 0.1)
         self.last_t = now
+        if self.acc < 1 / 60:
+            return                                    # the timer runs faster than the 60 Hz physics: nothing due
         inp = Input()
         inp.aim = self.cursor_game()
-        self.update_crosshair(inp.aim)
+        if self.controls:
+            self.update_crosshair(inp.aim)            # the crosshairs are only drawn in control mode
+        else:
+            self.mouse, self.cross = inp.aim, None
         if self.controls:
             inp.hm = ('right' in self.held) - ('left' in self.held)
             inp.vm = ('down' in self.held) - ('up' in self.held)
@@ -445,14 +473,17 @@ class App:
                         print('web snapped (%s)' % ev[2], flush=True)
                 wv.events = []
                 self.update_all()
-            r = self.scene_rect()
-            u = r.united(self.dirty) if self.dirty is not None else r
-            self.dirty = r
-            for o in self.overlays:
-                mr = QtCore.QRectF(*o.mon['rect'][:2], o.mon['rect'][2] - o.mon['rect'][0],
-                                   o.mon['rect'][3] - o.mon['rect'][1])
-                if mr.intersects(u):
-                    o.update(o.to_logical(u.intersected(mr)))
+            sig = self.scene_sig()
+            if sig != self.last_sig:                  # a still scene is not repainted (the spider idles a lot)
+                self.last_sig = sig
+                r = self.scene_rect()
+                u = r.united(self.dirty) if self.dirty is not None else r
+                self.dirty = r
+                for o in self.overlays:
+                    mr = QtCore.QRectF(*o.mon['rect'][:2], o.mon['rect'][2] - o.mon['rect'][0],
+                                       o.mon['rect'][3] - o.mon['rect'][1])
+                    if mr.intersects(u):
+                        o.update(o.to_logical(u.intersected(mr)))
             if self.debug_boxes and now - self.last_debug_paint > 0.1:
                 self.last_debug_paint = now
                 self.update_all()
@@ -552,6 +583,26 @@ class App:
     def update_all(self):
         for o in self.overlays:
             o.update()
+
+    def scene_sig(self):
+        """Everything paint_scene draws, rounded to a tenth of a game pixel / degree: equal signatures draw the same
+        picture, so the frame needs no repaint."""
+        sp = self.spider
+
+        def q(v):
+            return round(v * 10)
+        legs = tuple((q(l.foot[0]), q(l.foot[1]), l.rank) for l in sp.legs)
+        lines = tuple(tuple(q(v) for v in ln) for ln in sp.weaver.lines() + sp.weaver.strand(sp))
+        nodes = tuple((q(n.x), q(n.y)) for n in sp.weaver.nodes)
+        boards = tuple((q(b.x), q(b.y), q(b.angle), q(b.wheel_rot)) for b in self.world.boards)
+        shot = (q(sp.shot['x']), q(sp.shot['y'])) if sp.shot else None
+        anchor = (q(sp.anchor[0]), q(sp.anchor[1])) if sp.anchor else None
+        hud = None
+        if self.controls:
+            hud = tuple((q(c[0]), q(c[1])) if c else None for c in (self.cross, self.mouse))
+        reach = sp.walk_phase if sp.grounded and abs(sp.vx) > 5 else None
+        return (q(sp.x), q(sp.y), q(sp.tilt), sp.facing, sp.shoot_anim, reach, legs, lines, nodes, boards, shot,
+                anchor, self.controls, hud, self.debug_boxes)
 
     def scene_rect(self):
         """Physical-pixel bounding box of everything drawn this frame."""
@@ -737,7 +788,8 @@ def main(argv=None):
     if a.controls:
         app.set_controls(True)
     print('Desktop Playground: %d monitor(s), %d windows, scale %.1f. Ctrl+Alt+C control mode, Ctrl+Alt+S summon, '
-          'Ctrl+Alt+Q quit.' % (len(app.mons), len(app.world.boxes), a.scale), flush=True)
+          'Ctrl+Alt+Q quit.' % (len(app.mons), sum(1 for t in app.tops if not t['tool'] and not t['maximized']),
+                                a.scale), flush=True)
     try:
         return qapp.exec()
     finally:

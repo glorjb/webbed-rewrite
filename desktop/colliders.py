@@ -23,7 +23,7 @@ def clamp(v, lo, hi):
 
 
 class Collider:
-    __slots__ = ('cid', 'source', 'kind', 'geom', 'anchorable', 'meta', 'vel')
+    __slots__ = ('cid', 'source', 'kind', 'geom', 'anchorable', 'meta', 'vel', '_bounds')
 
     def __init__(self, cid, source, kind, geom, anchorable=True, meta=None):
         self.cid, self.source, self.kind = cid, source, kind
@@ -31,6 +31,7 @@ class Collider:
         self.anchorable = anchorable
         self.meta = meta or {}
         self.vel = (0.0, 0.0)          # game px/s, from consecutive updates
+        self._bounds = None
 
     @property
     def key(self):
@@ -40,10 +41,12 @@ class Collider:
         return self.geom[0], self.geom[1]
 
     def bounds(self):
-        g = self.geom
-        if self.kind == 'box':
-            return g
-        return min(g[0], g[2]), min(g[1], g[3]), max(g[0], g[2]), max(g[1], g[3])
+        b = self._bounds
+        if b is None or b[0] is not self.geom:             # cached per geometry (geom is replaced, never mutated)
+            g = self.geom
+            v = g if self.kind == 'box' else (min(g[0], g[2]), min(g[1], g[3]), max(g[0], g[2]), max(g[1], g[3]))
+            b = self._bounds = (g, v)
+        return b[1]
 
     def top_at(self, x):
         """y of the walkable top at column x, or None."""
@@ -182,17 +185,56 @@ class World:
                 t = _ray_segment(x0, y0, dx, dy, g)
             if t is not None and (best_t is None or t < best_t):
                 best_t, hit = t, c.key
+        # The room edge: the ray is sampled at steps of 1/n (about one px); it stops at the last sample still inside
+        # the room. The exit parameter is found analytically (segment clipped against the work areas), so the
+        # result equals stepping sample by sample without the per-pixel loop.
         n = max(1, int(math.hypot(dx, dy)))
-        for i in range(1, n + 1):
-            t = i / n
-            if best_t is not None and t >= best_t:
+        t0 = 0.0
+        while True:
+            t_exit = self._room_exit(x0, y0, dx, dy, t0)
+            if t_exit is None:
                 break
-            if not self.inside_room(x0 + dx * t, y0 + dy * t):
-                tt = (i - 1) / n
-                return x0 + dx * tt, y0 + dy * tt, 'edge'
+            i = int(math.floor(t_exit * n + 1e-9)) + 1               # first sample past the exit
+            if i > n or (best_t is not None and i / n >= best_t):
+                break
+            if self.inside_room(x0 + dx * i / n, y0 + dy * i / n):
+                t0 = i / n                                           # a sliver narrower than one sample (a corner
+                continue                                             # where monitors meet): stepping passes it
+            tt = (i - 1) / n
+            return x0 + dx * tt, y0 + dy * tt, 'edge'
         if best_t is not None:
             return x0 + dx * best_t, y0 + dy * best_t, hit
         return None
+
+    def _room_exit(self, x0, y0, dx, dy, t=0.0):
+        """Largest t in [t, 1] up to which the segment stays inside the union of the work areas (closed
+        rectangles), or None if it never leaves. Returns the start t when that point is already outside."""
+        while True:
+            px, py = x0 + dx * t, y0 + dy * t
+            best = None
+            for w in self.works:
+                if not (w[0] <= px <= w[2] and w[1] <= py <= w[3]):
+                    continue
+                hi = 1.0                                             # where the segment leaves this rectangle
+                for p, d, lo_, hi_ in ((x0, dx, w[0], w[2]), (y0, dy, w[1], w[3])):
+                    if d > 0:
+                        hi = min(hi, (hi_ - p) / d)
+                    elif d < 0:
+                        hi = min(hi, (lo_ - p) / d)
+                if best is None or hi > best:
+                    best = hi
+            if best is None:
+                return t
+            if best >= 1.0:
+                return None
+            if best <= t + 1e-12:
+                # on the shared boundary: step just past it to see whether a neighbouring area continues the room
+                nt = t + 1e-9
+                if not self.inside_room(x0 + dx * nt, y0 + dy * nt):
+                    return t
+                t = nt
+                continue
+            t = best
 
 
 def _ray_box(x0, y0, dx, dy, b):

@@ -117,9 +117,22 @@ def windows(exclude=(), mons=None):
     return out
 
 
+def fullscreen_on(r, mons, zoomed):
+    """Indices of the monitors a window rectangle fills completely, taskbar area included: a fullscreen game, video
+    or presentation. With an auto-hiding taskbar (work area == monitor) a maximised window fills the monitor too,
+    so there only a window that is not maximised counts."""
+    out = []
+    for i, m in enumerate(mons):
+        mr, wk = m['rect'], m['work']
+        if r[0] <= mr[0] and r[1] <= mr[1] and r[2] >= mr[2] and r[3] >= mr[3] and (wk != mr or not zoomed):
+            out.append(i)
+    return out
+
+
 def toplevels(exclude=(), mons=None):
     """Every visible top-level window that is not hidden behind a maximised / fullscreen one, in z-order (topmost
-    first): [{'hwnd', 'rect', 'class', 'maximized'}] (physical px). Used for occlusion and browser viewports."""
+    first): [{'hwnd', 'rect', 'class', 'maximized', 'tool', 'fullscreen'}] (physical px; 'fullscreen' lists the
+    indices in `mons` of the monitors the window fills). Used for occlusion and browser viewports."""
     mons = mons if mons is not None else monitors()
     works = [m['work'] for m in mons]
     covered, out = [], []
@@ -141,8 +154,11 @@ def toplevels(exclude=(), mons=None):
         if any(w[0] <= cx <= w[2] and w[1] <= cy <= w[3] for w in covered):
             return True
         full = [w for w in works if r[0] <= w[0] and r[1] <= w[1] and r[2] >= w[2] and r[3] >= w[3]]
-        zoomed = bool(user32.IsZoomed(hwnd)) or bool(full)
-        out.append({'hwnd': h, 'rect': r, 'class': cls, 'maximized': zoomed, 'tool': bool(ex & WS_EX_TOOLWINDOW)})
+        is_zoomed = bool(user32.IsZoomed(hwnd))
+        zoomed = is_zoomed or bool(full)
+        tool = bool(ex & WS_EX_TOOLWINDOW)
+        fs = [] if tool else fullscreen_on(r, mons, is_zoomed)
+        out.append({'hwnd': h, 'rect': r, 'class': cls, 'maximized': zoomed, 'tool': tool, 'fullscreen': fs})
         if zoomed:
             covered.extend(full or [w for w in works if w[0] <= cx <= w[2] and w[1] <= cy <= w[3]])
         return True

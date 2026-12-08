@@ -670,5 +670,65 @@ class Swinging(unittest.TestCase):
         self.assertIs(sp.riding, b)
         self.assertGreater(b.vx / 60, 3.0)                             # towed toward the wall
 
+
+class Efficiency(unittest.TestCase):
+    """CPU cuts must not change results: the analytic room edge equals per-sample stepping; hidden windows and
+    fullscreen monitors are recognised."""
+
+    @staticmethod
+    def stepped_edge(w, x0, y0, x1, y1):
+        dx, dy = x1 - x0, y1 - y0
+        n = max(1, int(math.hypot(dx, dy)))
+        for i in range(1, n + 1):
+            if not w.inside_room(x0 + dx * i / n, y0 + dy * i / n):
+                return x0 + dx * (i - 1) / n, y0 + dy * (i - 1) / n, 'edge'
+        return None
+
+    def test_room_edge_matches_sample_stepping(self):
+        import random
+        rnd = random.Random(7)
+        for works in ([(0, 0, 640, 344)], [(0, 0, 640, 344), (640, 0, 1280, 360)],
+                      [(0, 0, 640, 344), (640, -100, 1100, 300)], [(0, 0, 640, 344), (100, 344, 500, 600)]):
+            w = C.World(works)
+            for _ in range(1500):
+                r = rnd.choice(works)
+                x0, y0 = rnd.uniform(r[0], r[2]), rnd.uniform(r[1], r[3])
+                a, L = rnd.uniform(0, 2 * math.pi), rnd.choice([5, 60, 400, 1000])
+                x1, y1 = x0 + math.cos(a) * L, y0 + math.sin(a) * L
+                old, new = self.stepped_edge(w, x0, y0, x1, y1), w.raycast(x0, y0, x1, y1)
+                self.assertEqual(old is None, new is None, (works, x0, y0, x1, y1))
+                if old:
+                    self.assertAlmostEqual(old[0], new[0], places=6)
+                    self.assertAlmostEqual(old[1], new[1], places=6)
+
+    def test_room_edge_crosses_into_neighbouring_monitor(self):
+        w = C.World([(0, 0, 640, 344), (640, 0, 1280, 360)])
+        hit = w.raycast(100, 200, 1300, 200)
+        self.assertEqual(hit[2], 'edge')
+        self.assertAlmostEqual(hit[0], 1279.0, delta=1.0)               # went through the seam to the far edge
+
+    def test_collider_before_room_edge_wins(self):
+        w = world(colliders=[C.platform('p', 'test', 300, 100, 300, 300)])
+        hit = w.raycast(100, 200, 900, 200)
+        self.assertEqual(hit[2], ('test', 'p'))
+        self.assertAlmostEqual(hit[0], 300.0, places=6)
+
+    def test_fully_covered_window_is_skipped(self):
+        from desktop.uia_source import fully_covered
+        self.assertTrue(fully_covered((100, 100, 300, 300), [(0, 0, 400, 400)]))
+        self.assertFalse(fully_covered((100, 100, 500, 300), [(0, 0, 400, 400)]))
+        self.assertFalse(fully_covered((100, 100, 300, 300), []))
+
+    def test_fullscreen_detection(self):
+        from desktop.winenv import fullscreen_on
+        mons = [{'rect': (0, 0, 1920, 1080), 'work': (0, 0, 1920, 1032)},
+                {'rect': (1920, 0, 3840, 1080), 'work': (1920, 0, 3840, 1080)}]           # second: auto-hide taskbar
+        self.assertEqual(fullscreen_on((0, 0, 1920, 1080), mons, False), [0])            # fullscreen video
+        self.assertEqual(fullscreen_on((0, 0, 1920, 1032), mons, True), [])              # maximised, taskbar shown
+        self.assertEqual(fullscreen_on((1920, 0, 3840, 1080), mons, True), [])           # maximised, auto-hide bar
+        self.assertEqual(fullscreen_on((1920, 0, 3840, 1080), mons, False), [1])         # fullscreen game
+        self.assertEqual(fullscreen_on((100, 100, 900, 700), mons, False), [])
+
+
 if __name__ == '__main__':
     unittest.main()
