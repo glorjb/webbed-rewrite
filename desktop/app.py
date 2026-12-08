@@ -9,7 +9,8 @@ Global hotkeys (RegisterHotKey; they never reach other programs):
     Ctrl+Alt+C   control mode on/off. In control mode the overlays take keyboard and mouse on every monitor:
                  A/D or arrows walk, Space/W/Up jump, hold the left mouse button (or E, F, Shift) to grapple at the
                  cursor, hold the right mouse button (or Q) to weave a permanent web (release to fix it where the
-                 spider is), X clears all webs, S/Down drops through a ledge; Esc or Ctrl+Alt+C leaves control
+                 spider is), hold R or the middle mouse button to fire laser eyes (they cut woven strands), X clears
+                 all webs, S/Down drops through a ledge; Esc or Ctrl+Alt+C leaves control
                  mode and clicks reach your windows again.
     Ctrl+Alt+S   summon: drop the spider at the mouse cursor
     Ctrl+Alt+D   debug view: collision geometry (windows, page elements from the browser bridge, anchors)
@@ -57,7 +58,7 @@ K = QtCore.Qt
 KEYMAP = {K.Key_A: 'left', K.Key_Left: 'left', K.Key_D: 'right', K.Key_Right: 'right', K.Key_Space: 'jump',
           K.Key_W: 'up', K.Key_Up: 'up', K.Key_E: 'web', K.Key_F: 'web', K.Key_Shift: 'web',
           K.Key_S: 'down', K.Key_Down: 'down', K.Key_Q: 'weave', K.Key_X: 'clear_webs', K.Key_T: 'trick',
-          K.Key_B: 'board'}
+          K.Key_B: 'board', K.Key_R: 'laser'}
 
 
 def dashed(color, width):
@@ -117,12 +118,16 @@ class Overlay(QtWidgets.QWidget):
             self.appctl.mouse_web = True              # grapple
         elif e.button() == K.RightButton:
             self.appctl.mouse_weave = True            # weave a permanent web
+        elif e.button() == K.MiddleButton:
+            self.appctl.mouse_laser = True            # laser eyes
 
     def mouseReleaseEvent(self, e):
         if e.button() == K.LeftButton:
             self.appctl.mouse_web = False
         elif e.button() == K.RightButton:
             self.appctl.mouse_weave = False
+        elif e.button() == K.MiddleButton:
+            self.appctl.mouse_laser = False
 
     def keyPressEvent(self, e):
         self.appctl.key(e, True)
@@ -164,6 +169,11 @@ class App:
             self.node = None
             self.cursor_spr = None
             self.board_spr = None
+        try:                                          # laser eyes: oBullet / oBulletImpact sprites
+            ls = SP.load_sprites(assets, ['sBullet', 'sBulletImpact'], QtGui.QPixmap)
+            self.laser_spr = (ls['sBullet'], ls['sBulletImpact'])
+        except (KeyError, FileNotFoundError):
+            self.laser_spr = None
         self.cross = None                            # crosshair: eases toward the predicted web hit (lerp, L170)
         self.mouse = None
         self.mons = WE.monitors()
@@ -174,6 +184,7 @@ class App:
         self.controls = False
         self.mouse_web = False
         self.mouse_weave = False
+        self.mouse_laser = False
         self.held = set()
         self.jump_latch = False
         self.last_t = time.perf_counter()
@@ -459,6 +470,7 @@ class App:
             self.held.clear()
             self.mouse_web = False
             self.mouse_weave = False
+            self.mouse_laser = False
         self.update_all()
         print('control mode', 'ON (keyboard + mouse: click/hold = web, Ctrl+Alt+C or Esc to leave)' if on else 'OFF',
               '- spider at (%.0f, %.0f) game px, %s' % (self.spider.x, self.spider.y, self.spider.state()), flush=True)
@@ -519,6 +531,7 @@ class App:
             inp.down = 'down' in self.held
             inp.weave = 'weave' in self.held or self.mouse_weave
             inp.trick = 'trick' in self.held
+            inp.laser = 'laser' in self.held or self.mouse_laser
             if 'board' in self.held:
                 self.held.discard('board')
                 self.spawn_board()
@@ -665,7 +678,9 @@ class App:
         def q(v):
             return round(v * 10)
         legs = tuple((q(l.foot[0]), q(l.foot[1]), l.rank) for l in sp.legs)
-        lines = tuple(tuple(q(v) for v in ln) for ln in sp.weaver.lines() + sp.weaver.strand(sp))
+        lines = tuple(tuple(q(v) for v in ln) for ln in sp.weaver.lines() + sp.weaver.strand(sp)
+                      + sp.weaver.fading_lines())
+        lasers = tuple((q(s.x), q(s.y), sp.lasers.sprite_frame(s)) for s in sp.lasers.shots) +             tuple((q(i[0]), q(i[1]), i[2]) for i in sp.lasers.impacts)
         nodes = tuple((q(n.x), q(n.y)) for n in sp.weaver.nodes)
         boards = tuple((q(b.x), q(b.y), q(b.angle), q(b.wheel_rot)) for b in self.world.boards)
         shot = (q(sp.shot['x']), q(sp.shot['y'])) if sp.shot else None
@@ -675,7 +690,7 @@ class App:
             hud = tuple((q(c[0]), q(c[1])) if c else None for c in (self.cross, self.mouse))
         reach = sp.walk_phase if sp.grounded and abs(sp.vx) > 5 else None
         return (q(sp.x), q(sp.y), sp.draw_tilt(), sp.facing, sp.shoot_anim, reach, legs, lines, nodes, boards, shot,
-                anchor, self.controls, hud, self.debug_boxes)
+                anchor, self.controls, hud, self.debug_boxes, lasers)
 
     def scene_rect(self):
         """Physical-pixel bounding box of everything drawn this frame."""
@@ -690,7 +705,9 @@ class App:
             if pt:
                 r = r.united(QtCore.QRectF(min(sp.x, pt[0]) * S - 8, min(sp.y, pt[1]) * S - 8,
                                            abs(pt[0] - sp.x) * S + 16, abs(pt[1] - sp.y) * S + 16))
-        lines = sp.weaver.lines()                     # strands move every frame: repaint their area
+        lines = sp.weaver.lines() + [ln[:4] for ln in sp.weaver.fading_lines()]   # strands move: repaint their area
+        lines += [(s.x - 20, s.y - 20, s.x + 20, s.y + 20) for s in sp.lasers.shots]
+        lines += [(i[0] - 14, i[1] - 14, i[0] + 14, i[1] + 14) for i in sp.lasers.impacts]
         if lines:
             xs = [v for ln in lines for v in (ln[0], ln[2])]
             ys = [v for ln in lines for v in (ln[1], ln[3])]
@@ -759,7 +776,7 @@ class App:
             p.setPen(QtGui.QColor(255, 255, 0))
             p.drawText(QtCore.QPointF((sp.x - 20) * S, (sp.y + 24) * S), 'on %s' % (sp.ground_id,))
 
-    def draw_pixel_lines(self, p, lines):
+    def draw_pixel_lines(self, p, lines, alpha=0.95):
         """Webs as in the game: 1-game-pixel lines (web_colour white, web_alpha 0.95), drawn at game resolution and
         scaled up with no smoothing, so they are pixelated exactly like the sprites."""
         if not lines:
@@ -776,7 +793,7 @@ class App:
         img.fill(0)
         q = QtGui.QPainter(img)
         q.setRenderHint(QtGui.QPainter.Antialiasing, False)
-        q.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, int(255 * 0.95)), 1))
+        q.setPen(QtGui.QPen(QtGui.QColor(255, 255, 255, int(255 * alpha)), 1))
         for ax, ay, bx, by in lines:
             q.drawLine(int(round(ax)) - x0, int(round(ay)) - y0, int(round(bx)) - x0, int(round(by)) - y0)
         q.end()
@@ -803,9 +820,18 @@ class App:
             gsx, gsy = sp.spinneret()
             lines.append((gsx, gsy, grapple_end[0], grapple_end[1]))
         self.draw_pixel_lines(p, lines)
+        for x1, y1, x2, y2, a in sp.weaver.fading_lines():          # cut pieces fade out (oWeb_Draw_0)
+            self.draw_pixel_lines(p, [(x1, y1, x2, y2)], 0.95 * a)
         if self.node is not None:
+            held = {id(n) for s in sp.weaver.strands if not s.fade for n in (s.a, s.b)}
             for n in sp.weaver.nodes:
-                self.draw(p, self.node, 0, n.x, n.y)
+                if id(n) in held or n is sp.weaver.a:
+                    self.draw(p, self.node, 0, n.x, n.y)
+        if self.laser_spr:
+            for s in sp.lasers.shots:                                   # sBullet, 1 frame per step, along its path
+                self.draw(p, self.laser_spr[0], sp.lasers.sprite_frame(s), s.x, s.y, 1, 1, s.angle)
+            for ix, iy, age in sp.lasers.impacts:                       # sBulletImpact at 30 fps
+                self.draw(p, self.laser_spr[1], age // 2, ix, iy)
         if self.controls and self.cursor_spr:      # crosshairs: mouse (sCursor) and where a web would land
             if self.cross:
                 self.draw(p, self.cursor_spr[1], 0, self.cross[0], self.cross[1], 0.5, 0.5)
@@ -840,7 +866,7 @@ class App:
             p.setFont(f)
             rect = QtCore.QRectF((sp.x - 120) * S, (sp.y - LEGSPAN - 30) * S, 240 * S, 14 * S)
             p.fillRect(rect.adjusted(40 * S, 0, -40 * S, 0), QtGui.QColor(0, 0, 0, 120))
-            p.drawText(rect, K.AlignCenter, 'A/D walk  Space jump  L grapple  R weave  B board  T trick  Esc')
+            p.drawText(rect, K.AlignCenter, 'A/D walk  Space jump  L grapple  R weave  M/R laser  B board  T trick  Esc')
 
 
 class _Tee:

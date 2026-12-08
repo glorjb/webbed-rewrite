@@ -54,10 +54,12 @@ class Input:
         self.vm = 0                   # -1 up / +1 down (climbing strands)
         self.trick = False            # T: kickflip the board just ollied off (DESKTOP)
         self.grapple = False
+        self.laser = False            # hold to fire laser eyes (cuts woven strands)
         self.aim = (0.0, 0.0)
 
 
 from desktop.colliders import World, resolve_circle  # noqa: E402,F401  (re-exported)
+from desktop.laser import Lasers  # noqa: E402
 
 
 class Leg:
@@ -115,6 +117,9 @@ class Spider:
         self.fired = False            # a web was shot this step (web shot sound)
         self.impact = 0.0             # check_impact's dv = |v_prev| - |v| of this step's collisions, px/frame
         self.impact_at = None         # contact point of the last collision this step
+        self.lasers = Lasers()        # laser eye shots and their impacts (desktop/laser.py)
+        self.lasered = False          # a laser was fired this step (sound)
+        self.recoil = None            # laser recoil force (N) for this step
         for leg in self.legs:
             leg.foot = list(self.ground_target(leg))
             leg.planted = True
@@ -151,6 +156,13 @@ class Spider:
             if s:
                 return fx, s[0]
         return x, self.y + R
+
+    def eyes(self):
+        """Where laser shots start: the head sprite's centre as drawn (APPROX: the game's sx, sy come from
+        draw_spider L1011-L1015, not decoded)."""
+        t = math.radians(self.draw_tilt())
+        dx, dy = self.facing * 1.5, -5.0
+        return self.x + dx * math.cos(t) + dy * math.sin(t), self.y - dx * math.sin(t) + dy * math.cos(t)
 
     def spinneret(self):
         return self.x, self.y - 4              # APPROX (live W1: sx, sy ~ (-1, -4) from the body centre)
@@ -197,6 +209,8 @@ class Spider:
         dax, day = m.player_air_drag_accel_pxps2(self.vx, self.vy)                 # VALIDATED (M3, W1)
         f['drag'] = (MASS * dax * m.M_PER_PX, MASS * day * m.M_PER_PX)
         f['gravity'] = (0.0, MASS * m.GRAVITY_MPS2[1])
+        if self.recoil is not None:
+            f['recoil'] = self.recoil                                              # oPlayer_Step_0 L1459-L1462
         return f
 
     def webwalk_force(self, web, inp):
@@ -221,6 +235,8 @@ class Spider:
         self.aim = inp.aim
         self.fired = False
         self.impact_at = None
+        self.recoil = self.lasers.trigger(self, inp)
+        self.lasered = self.recoil is not None
         self.follow_world()
         self.local = self.world.near(self.x, self.y, LEGSPAN + 40)
         on = self.world.get(self.ground_id) if isinstance(self.ground_id, tuple) else None
@@ -232,6 +248,7 @@ class Spider:
             self.grounded = False
             self.coyote = 0
         self.update_grapple(inp)
+        self.lasers.step(self.weaver, self.world)           # before the web simulation: cut nodes get the shot's push
         self.weaver.step(self, inp, self.world)
         if self.riding is not None:
             self.ride(inp)

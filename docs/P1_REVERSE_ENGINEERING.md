@@ -296,6 +296,23 @@ with a known `P` is recovered exactly (`tests/test_analyze_grapple.py`). Three s
   `clamp((|Δv|−4)/10, 0, 1)`; every other object uses `clamp((|Δv|−1)/5, 0, 1)`. Δv is in px/frame (`phy_speed`).
 - **Audio falloff:** the game sets emitter falloffs but never calls `audio_falloff_set_model`, so the runner default
   (no distance attenuation) applies; the listener sits at the player, `z = −32`.
+- **Laser eyes** (`oPlayer_Step_0` L1445–L1462, `oBullet_*`, `split_web`, `oWeb_Alarm_0/Step_0/Draw_0`; **High**):
+  - while `io.laser` is held, `shoot_timer` counts down. When it goes below 0 it is reset to `shoot_time` (10), so
+    there is one shot every 11 frames;
+  - each shot is an `oBullet` at `sx, sy`, with speed 16 px/frame toward the cursor and `aLaserEyes` at pitch
+    `random_range(0.95, 1.05)`;
+  - firing applies a recoil force of `recoil` = 10 N, opposite the aim;
+  - the bullet pushes itself up with `10·mass`, cancelling gravity; its Box2D linear damping is 0.1;
+  - each step, every anchored web crossed by the 32 px segment ahead of the bullet is `split_web`'d. Both new nodes get
+    the bullet's velocity as a force, and the bullet is destroyed (`local_70 = 1.0` at the hit, asm 0xb68ba0);
+  - a hit on a solid destroys the bullet. Its Destroy event places an `oBulletImpact` 16 px ahead (`sBulletImpact`,
+    5 frames at 30 fps) and cuts once more along the same segment;
+  - `split_web`: `aTwangSnap` plays at the cut. Each side whose current length is ≥ 20 px (asm 0x4cbcef) becomes a web
+    from its old end to a new loose `oWebNode` at the cut, keeping its share of the rest length;
+  - a web whose end is an `oWebNode` holding ≤ 1 web stops being anchored. Its `alarm[1] = fade_time` (120), it is
+    drawn at alpha `alarm[1]/fade_time`, and it is destroyed when the alarm ends;
+  - while it fades it pulls only loose nodes, so the free end swings under gravity and the web's own tension;
+  - `oWebNode`: density 2, linear damping 2, angular damping 20.
 - **Player SFX:** death `aCartoonyDeath` with 10 `pt_puff_cloud`, angular velocity `sign(tilt_momentum+vx)·500`, and respawn after `alarm[0] = 75`; respawn `aPopMouth1`. *High.*
 - **Shaders:** 7 recovered as source. *Verified.*
 

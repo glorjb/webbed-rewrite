@@ -40,6 +40,8 @@ TAUT_GAIN = 4.0            # DESKTOP (user choice): tension keeps rising with st
 MASS_SPIDER = m.player_mass_kg()
 MIN_ROPE = 16.0            # shortest swing rope (px)
 REEL_SPD = 3.0             # px/step: W / S shorten / lengthen the swing rope (DESKTOP)
+FADE_TIME = 120            # oWeb fade_time (oWeb_Create_0 L35): frames a loose web takes to fade away
+MIN_PIECE = 20.0           # split_web keeps a cut piece only if its current length is >= 20 px (asm 0x4cbcef)
 
 
 class End:
@@ -108,6 +110,7 @@ class Strand:
         self.length = max(1.0, length if length is not None else self.current() * PRETENSION)
         self.stretch = m.web_stretch_for(self.length)                              # RECOVERED
         self.buf = [self.current()] * 3
+        self.fade = 0                    # frames left of fading out (oWeb alarm[1]); 0 = anchored
 
     def current(self):
         return math.hypot(self.b.x - self.a.x, self.b.y - self.a.y)
@@ -210,6 +213,36 @@ class Weaver:
         self.strands.remove(s)
         self.strands += [Strand(s.a, j, s.length * t), Strand(j, s.b, s.length * (1 - t))]
         return j
+
+    def cut(self, s, u):
+        """split_web: cut strand s at u (0..1). Each side at least MIN_PIECE long stays, ending in a new loose node at
+        the cut (it then fades and swings). Returns the new loose nodes."""
+        px, py = s.a.x + (s.b.x - s.a.x) * u, s.a.y + (s.b.y - s.a.y) * u
+        cl = s.current()
+        self.strands.remove(s)
+        self.events.append(('cut', s, (px, py)))
+        loose = []
+        if cl * u >= MIN_PIECE:
+            n = Node(px, py)
+            self.strands.append(Strand(s.a, n, s.length * u))
+            loose.append(n)
+        if cl * (1 - u) >= MIN_PIECE:
+            n = Node(px, py)
+            self.strands.append(Strand(n, s.b, s.length * (1 - u)))
+            loose.append(n)
+        self.nodes += loose
+        return loose
+
+    def cut_segment(self, x0, y0, x1, y1):
+        """Cut every anchored strand the segment crosses (oBullet_Step_0 L4-L18). Returns the new loose nodes."""
+        loose = []
+        for s in list(self.strands):
+            if s.fade or s not in self.strands:
+                continue
+            hit = _cross((x0, y0), (x1, y1), (s.a.x, s.a.y), (s.b.x, s.b.y))
+            if hit:
+                loose += self.cut(s, hit[1])
+        return loose
 
     def node_at_hit(self, hx, hy, key, world):
         """A node where a shot hit: a junction on a strand, or a node attached to the surface."""
@@ -366,10 +399,12 @@ class Weaver:
                 if t <= 0 or cl < 1e-6:
                     continue
                 ux, uy = (s.b.x - s.a.x) / cl, (s.b.y - s.a.y) / cl
-                s.a.fx += t * ux
-                s.a.fy += t * uy
-                s.b.fx -= t * ux
-                s.b.fy -= t * uy
+                if not s.fade or s.a.end is None:          # a fading web pulls only loose nodes (oWeb_Step_0 L29)
+                    s.a.fx += t * ux
+                    s.a.fy += t * uy
+                if not s.fade or s.b.end is None:
+                    s.b.fx -= t * ux
+                    s.b.fy -= t * uy
             damp = 1.0 / (1.0 + h * NODE_DAMPING)            # Box2D linear damping
             for n in self.nodes:
                 if n.end is not None:
@@ -393,10 +428,14 @@ class Weaver:
                 f = world.web_pull.get(wid, (0.0, 0.0))
                 world.web_pull[wid] = (f[0] + n.fx, f[1] + n.fy - NODE_MASS * m.GRAVITY_MPS2[1])
         self.wrap_corners(world)
+        self.update_fading()
         keep = []
         for s in self.strands:
             cl = s.current()
             s.buf = [cl, s.buf[0], s.buf[1]]
+            if s.fade:
+                keep.append(s)
+                continue
             why = 'jerk' if m.web_should_break(s.buf[0], s.buf[1], s.buf[2]) else \
                 'overstretched' if cl > OVERSTRETCH * s.length + 20 else None
             if why:
@@ -414,6 +453,24 @@ class Weaver:
                 w = world.work_of(n.x, n.y)
                 n.x, n.y = min(max(n.x, w[0]), w[2]), min(max(n.y, w[1]), w[3])
                 n.vx = n.vy = 0.0
+
+    def update_fading(self):
+        """oWeb_Alarm_0 / oWeb_Step_0 L6-L17: a web with a loose end (a free node holding at most one web) starts
+        fading; it is destroyed when its fade_time runs out (Alarm_1)."""
+        deg = {}
+        for s in self.strands:
+            deg[id(s.a)] = deg.get(id(s.a), 0) + 1
+            deg[id(s.b)] = deg.get(id(s.b), 0) + 1
+        keep = []
+        for s in self.strands:
+            if s.fade:
+                s.fade -= 1
+                if s.fade <= 0:
+                    continue
+            elif any(n.end is None and n is not self.a and deg[id(n)] <= 1 for n in (s.a, s.b)):
+                s.fade = FADE_TIME
+            keep.append(s)
+        self.strands = keep
 
     # ------------------------------------------------------------------ wrapping round corners
     def wrap_corners(self, world):
@@ -459,6 +516,8 @@ class Weaver:
     def colliders(self):
         out = []
         for s in self.strands:
+            if s.fade:
+                continue                                     # a fading web is no longer anything to stand on
             ax, ay, bx, by = s.a.x, s.a.y, s.b.x, s.b.y
             if ax > bx:
                 ax, ay, bx, by = bx, by, ax, ay
@@ -473,7 +532,11 @@ class Weaver:
         return self.strands
 
     def lines(self):
-        return [(s.a.x, s.a.y, s.b.x, s.b.y) for s in self.strands]
+        return [(s.a.x, s.a.y, s.b.x, s.b.y) for s in self.strands if not s.fade]
+
+    def fading_lines(self):
+        """[(x1, y1, x2, y2, alpha)] of the webs fading out (oWeb_Draw_0 L3: alpha = alarm[1] / fade_time)."""
+        return [(s.a.x, s.a.y, s.b.x, s.b.y, s.fade / FADE_TIME) for s in self.strands if s.fade]
 
     def strand(self, sp):
         """Lines being woven right now: [(x1, y1, x2, y2)]."""

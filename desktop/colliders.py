@@ -168,13 +168,13 @@ class World:
                 best = (t, c.key)
         return best
 
-    def raycast(self, x0, y0, x1, y1, skip=()):
+    def raycast(self, x0, y0, x1, y1, skip=(), skip_sources=()):
         """First hit of the segment against anchorable colliders and the room's outer edges:
         (x, y, key or 'edge')."""
         best_t, hit = None, None
         dx, dy = x1 - x0, y1 - y0
         for c in self.colliders():
-            if not c.anchorable or c.key in skip:
+            if not c.anchorable or c.key in skip or c.source in skip_sources:
                 continue
             g = c.geom
             if c.kind == 'box':

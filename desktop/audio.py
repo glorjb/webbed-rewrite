@@ -8,6 +8,8 @@ Recovered rules (docs/P1_REVERSE_ENGINEERING.md sections 7-8):
   * web shot: webshot_timer = webshot_delay; unless web_sound is still playing, web_sound =
     audio_play_sound_on(audio_em, choose(aThwip2, aThwip3)) at pitch random_range(0.9, 1.1) (oPlayer_Step_0 L192-L196).
   * web snap: aTwangSnap at pitch clamp(1 / (max(len, 1) / 75), 0.01, 100) (snap_web / split_web).
+  * laser eyes: aLaserEyes at pitch random_range(0.95, 1.05) (oPlayer_Step_0 L1457-L1458); a laser cut is split_web,
+    so it plays aTwangSnap at the cut point with the pitch from the strand's rest length.
   * impact: dv = |v_prev| - |v| in px/frame; |dv| > 1 plays array_random(material-pair set); for the player the gain is
     clamp((|dv| - 4) / 10, 0, 1) (check_impact L17-L20).
 The game never sets an audio falloff model, so GameMaker's default (no distance attenuation) applies: only the
@@ -25,6 +27,7 @@ RATE = 44100
 FOOTSTEPS = ['aLittleFeetSoft_0%d' % i for i in range(1, 9)]
 WEB_SHOT = ['aThwip2', 'aThwip3']              # choose(151, 152) at oPlayer_Step_0 L195 (asm 0xa7e4b0)
 WEB_SNAP = 'aTwangSnap'
+LASER = 'aLaserEyes'                           # sound 147 (oPlayer_Step_0 L1457), pitch random_range(0.95, 1.05)
 IMPACT_DEFAULT = ['aDirtImpact_0%d' % i for i in range(1, 7)]   # default cell of the material-pair grid
 FOOTSTEP_DELAY = 4
 LISTENER_Z = 32.0                              # audio_listener_position(x, y, -32)
@@ -165,6 +168,8 @@ class Sfx:
             if self.footstep_timer <= 0:
                 self.footstep_timer = FOOTSTEP_DELAY
                 self.play(self.rng.choice(FOOTSTEPS), clamp(speed, 0.15, 1.0), 1.0, (x, y), me)
+        if getattr(sp, 'lasered', False):
+            self.play(LASER, 1.0, self.rng.uniform(0.95, 1.05))
         if getattr(sp, 'fired', False) and not self.mixer.playing(self.web_sound):
             self.web_sound = self.play(self.rng.choice(WEB_SHOT), 1.0, self.rng.uniform(0.9, 1.1))
         dv = getattr(sp, 'impact', 0.0)
@@ -178,9 +183,11 @@ class Sfx:
                 s = ev[1]
                 mid = ((s.a.x + s.b.x) / 2, (s.a.y + s.b.y) / 2)
                 self.play(WEB_SNAP, 1.0, clamp(1 / (max(s.current(), 1) / 75), 0.01, 100), mid, me)
+            elif ev[0] == 'cut':
+                self.play(WEB_SNAP, 1.0, clamp(1 / (max(ev[1].length, 1) / 75), 0.01, 100), ev[2], me)
 
     def all_names(self):
-        return FOOTSTEPS + WEB_SHOT + [WEB_SNAP] + IMPACT_DEFAULT
+        return FOOTSTEPS + WEB_SHOT + [WEB_SNAP, LASER] + IMPACT_DEFAULT
 
 
 class QtOutput:

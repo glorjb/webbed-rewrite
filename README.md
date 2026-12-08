@@ -23,6 +23,7 @@ the real game.
 | 🌐 **Sees inside web pages** | An optional browser extension sends element *rectangles only* (no text, no URLs) for exact, scroll-perfect platforms in Chrome, Edge, Opera and Brave. |
 | 🎯 **Grapple like the game** | Hold to shoot a web at the cursor and get pulled. Two crosshairs: one at the mouse, one where the web will actually hit. |
 | 🕸️ **Weave real webs** | Aim between two points to string a thread. Threads are taut, join where they cross, sprout connector strands to nearby webs, bend around window corners, and **pull windows** when loaded. |
+| 👀 **Laser eyes** | The game's laser: shots fly at the cursor and slice through your webs; cut threads drop, swing from what they still hang on and fade out. |
 | 🧗 **Climb and swing** | Climb steep threads, swing on the weave strand, reel in and out. |
 | 🔊 **The game's sounds** | Footsteps, web shots, snapping threads and hard landings, played by the game's own rules (which sound, when, how loud, at what pitch). Read from your copy at runtime. |
 | 🛹 **Skateboard** | The original board's deck and wheel geometry: push, ollie, kickflip, and get towed by your own grapple. |
@@ -83,6 +84,7 @@ file when reporting a problem.
 | `W` / `↑`, `S` / `↓` | Climb a thread, reel the swing rope in / out; `S` also drops through a ledge |
 | **Hold left mouse** (or `E`, `F`, `Shift`) | Grapple at the cursor |
 | **Hold right mouse** (or `Q`) | Weave a permanent web; release to fix the second end |
+| **Hold middle mouse** (or `R`) | Laser eyes: cut woven threads; the cut pieces swing loose and fade away |
 | `X` | Clear all webs |
 | `B` | Skateboard at the cursor |
 | `T` | Kickflip (in the air, after an ollie) |
