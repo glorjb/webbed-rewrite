@@ -729,6 +729,26 @@ class Efficiency(unittest.TestCase):
         self.assertEqual(fullscreen_on((1920, 0, 3840, 1080), mons, False), [1])         # fullscreen game
         self.assertEqual(fullscreen_on((100, 100, 900, 700), mons, False), [])
 
+    def test_video_player_controls_are_not_platforms(self):
+        from desktop.uia_source import drop_player_controls
+        player = ('box', 1803, 213, 2537, 626)                      # layout measured on a live YouTube page
+        els = [('box', 1803, 207, 2536, 633),                       # the player's outer wrapper
+               player,
+               ('button', 1893, 560, 1953, 621),                    # mute button in the faded-out control bar
+               ('image', 1821, 480, 2519, 541),                     # control-bar gradient
+               ('button', 1200, 300, 1300, 340)]                    # a real button beside the video
+        seek = [(1821, 539, 2519, 549)]
+        kept = drop_player_controls(els, seek)
+        self.assertEqual(kept, [els[0], player, els[4]])
+
+    def test_a_pane_with_a_small_slider_is_not_a_player(self):
+        from desktop.uia_source import drop_player_controls
+        els = [('box', 0, 0, 1400, 900), ('button', 100, 100, 200, 140), ('box', 50, 600, 1300, 700)]
+        volume = [(1000, 800, 1150, 810)]                           # a short slider: settings, volume, ...
+        self.assertEqual(drop_player_controls(els, volume), els)
+        top_slider = [(10, 50, 1390, 60)]                           # a full-width slider at the top: not a seek bar
+        self.assertEqual(drop_player_controls(els, top_slider), els)
+
 
 if __name__ == '__main__':
     unittest.main()

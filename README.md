@@ -55,6 +55,11 @@ python -m desktop
 
 The spider drops onto your taskbar. Press **Ctrl+Alt+C** to take control.
 
+It hides itself on any monitor where a game, video or presentation is fullscreen, and adapts when monitors are
+plugged in, unplugged or rescaled. Everything it prints also goes to
+`%USERPROFILE%\DesktopPlaygroundLocal\logs\desktop.log` (the previous run is kept as `desktop.log.1`); attach that
+file when reporting a problem.
+
 ## Controls
 
 **Global hotkeys** (always active, never sent to other programs):

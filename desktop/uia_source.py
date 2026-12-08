@@ -40,6 +40,7 @@ SETTLE_S = 0.3
 BUTTON, CHECKBOX, IMAGE, HYPERLINK, LISTITEM, EDIT, CUSTOM, GROUP = (50000, 50002, 50006, 50005, 50007, 50004,
                                                                       50025, 50026)
 DOCUMENT = 50030
+SLIDER = 50015                   # seek bars: how video players are recognised
 
 
 def classify(ct, l, t, r, b, win):
@@ -135,7 +136,7 @@ class UIASource:
         self.true = self.ua.CreateTrueCondition()
         # Filtered on the provider's side: only on-screen elements of the control types classify() can use (and the
         # document). Same result as walking every element, at a fraction of the cross-process cost.
-        types = (BUTTON, CHECKBOX, IMAGE, HYPERLINK, LISTITEM, EDIT, CUSTOM, GROUP, DOCUMENT)
+        types = (BUTTON, CHECKBOX, IMAGE, HYPERLINK, LISTITEM, EDIT, CUSTOM, GROUP, DOCUMENT, SLIDER)
         cond = self.ua.CreatePropertyCondition(30003, types[0])
         for t in types[1:]:
             cond = self.ua.CreateOrCondition(cond, self.ua.CreatePropertyCondition(30003, t))
@@ -218,7 +219,7 @@ class UIASource:
                 del self.results[h]
 
     def _scan_window(self, hwnd, rect):
-        out, doc = [], None
+        out, doc, sliders = [], None, []
         roots = self._content_roots(hwnd)
         for i_root, root in enumerate(roots):
             if i_root > 0 and doc is not None:
@@ -239,11 +240,15 @@ class UIASource:
                     continue
                 if ct == DOCUMENT and doc is None and b.right - b.left > 50 and b.bottom - b.top > 50:
                     doc = (b.left, b.top, b.right, b.bottom)
+                if ct == SLIDER:
+                    if b.right - b.left > 40:
+                        sliders.append((b.left, b.top, b.right, b.bottom))
+                    continue
                 kind = classify(ct, b.left, b.top, b.right, b.bottom, rect)
                 if kind and b.left >= rect[0] - 2 and b.right <= rect[2] + 2 and b.top >= rect[1] and \
                         b.bottom <= rect[3] + 2:
                     out.append((kind, b.left, b.top, b.right, b.bottom))
-        uniq = list(dict.fromkeys(out))
+        uniq = drop_player_controls(list(dict.fromkeys(out)), sliders)
         uniq.sort(key=lambda e: (e[0] != 'media', -(e[3] - e[1]) * (e[4] - e[2])))
         return uniq[:MAX_ELEMENTS], doc
 
@@ -364,6 +369,41 @@ def colliders_for_window(hwnd, res, cur_rect, covers, scale, min_len=30):
                 out.append(C.Collider(key + '.b', src, 'anchor', (a / scale, b / scale, c / scale, b / scale),
                                       meta={'kind': kind}))
     return out
+
+
+def video_players(els, sliders):
+    """Rectangles of video players: the smallest element that holds a seek bar, i.e. a slider spanning at least 60 %
+    of its width in its bottom 40 %. Recognised by layout only (no names, any language)."""
+    out = []
+    for s in sliders:
+        sw = s[2] - s[0]
+        best = None
+        for e in els:
+            l, t, r, b = e[1:]
+            w, h = r - l, b - t
+            if w <= 0 or h <= 0 or not (l - 2 <= s[0] and s[2] <= r + 2 and t <= s[1] and s[3] <= b + 2):
+                continue
+            if sw >= 0.6 * w and s[1] >= t + 0.6 * h and (best is None or w * h < best[0]):
+                best = (w * h, (l, t, r, b))
+        if best and best[1] not in out:
+            out.append(best[1])
+    return out
+
+
+def drop_player_controls(els, sliders):
+    """A video player's buttons, bars and overlays stay "on screen" for UI Automation even while faded out, so they
+    would be invisible platforms: keep the player's own outline, drop what lies inside it."""
+    players = video_players(els, sliders)
+    if not players:
+        return els
+    return [e for e in els if not inside_any(e[1:], players)]
+
+
+def inside_any(rect, outers, tol=2):
+    """True when `rect` lies within one of `outers` (a few px of slack), and is not that same rectangle."""
+    l, t, r, b = rect
+    return any(o[0] - tol <= l and o[1] - tol <= t and r <= o[2] + tol and b <= o[3] + tol and tuple(o) != tuple(rect)
+               for o in outers)
 
 
 def _uncovered(x1, x2, y, covers):

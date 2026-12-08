@@ -165,11 +165,8 @@ class App:
         self.mouse = None
         self.mons = WE.monitors()
         self.overlays = []
-        for mo in self.mons:
-            self.overlays.append(Overlay(self, self.screen_for(qapp, mo), mo))
-        self.primary = next((o for o, mo in zip(self.overlays, self.mons) if mo['primary']), self.overlays[0])
-        works = [tuple(v / self.K for v in mo['work']) for mo in sorted(self.mons, key=lambda m: not m['primary'])]
-        self.world = World(works)
+        self.make_overlays()
+        self.world = World(self.room_works())
         self.spider = Spider(self.world)
         self.controls = False
         self.mouse_web = False
@@ -199,6 +196,62 @@ class App:
         self.fs_mons = set()                          # monitors whose overlay is hidden for a fullscreen program
         self.last_sig = None                          # scene signature of the last repaint
 
+    def make_overlays(self):
+        self.overlays = [Overlay(self, self.screen_for(self.qapp, mo), mo) for mo in self.mons]
+        self.primary = next((o for o, mo in zip(self.overlays, self.mons) if mo['primary']), self.overlays[0])
+
+    def room_works(self):
+        return [tuple(v / self.K for v in mo['work']) for mo in sorted(self.mons, key=lambda m: not m['primary'])]
+
+    def show_overlays(self):
+        for o in self.overlays:
+            o.show()
+            o.place()
+        hwnd = int(self.primary.winId())
+        for i, (key, _) in HOTKEYS.items():
+            if not user32.RegisterHotKey(hwnd, i, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, ord(key)):
+                print('WARNING: Ctrl+Alt+%s is already taken by another program' % key, flush=True)
+        self.exclude = {int(o.winId()) for o in self.overlays}
+
+    def display_sig(self):
+        """Monitor layout as Windows (physical rectangles, work areas) and Qt (geometry, scale) see it."""
+        mons = WE.monitors()
+        qt = tuple(sorted((s.geometry().getRect(), s.devicePixelRatio()) for s in self.qapp.screens()))
+        return mons, (tuple((m['rect'], m['work'], m['primary']) for m in mons), qt)
+
+    def check_displays(self):
+        """Monitors plugged in or out, rearranged, rescaled (DPI), or the taskbar moved: rebuild the overlays and the
+        room. The spider, its webs and the boards stay; a spider left outside the new room drops in again."""
+        try:
+            mons, sig = self.display_sig()
+        except OSError:
+            return
+        if sig == self.disp_sig or not mons:
+            return
+        first = self.disp_sig is None
+        self.disp_sig = sig
+        if first:
+            return
+        if self.controls:
+            self.set_controls(False)
+        self.stop()                                   # hotkeys belong to the old primary overlay
+        for o in self.overlays:
+            o.hide()
+            o.deleteLater()
+        self.mons = mons
+        self.make_overlays()
+        self.show_overlays()
+        self.world.works = [tuple(map(float, w)) for w in self.room_works()]
+        if hasattr(self.capture, 'mons'):
+            self.capture.mons = mons
+        self.fs_mons, self.last_sig, self.dirty = set(), None, None
+        sp = self.spider
+        if not self.world.inside_room(sp.x, sp.y):
+            self.spider = Spider(self.world, weaver=sp.weaver)                # spawn point of the new room
+        self.refresh_windows()
+        self.update_all()
+        print('displays changed: %d monitor(s) %s' % (len(mons), [m['rect'] for m in mons]), flush=True)
+
     @staticmethod
     def screen_for(qapp, mo):
         """The QScreen of a monitor. Matched by position: Qt keeps each screen's native top-left (and scales only
@@ -213,14 +266,14 @@ class App:
                    + abs(s.size().width() * s.devicePixelRatio() - w))
 
     def start(self):
-        for o in self.overlays:
-            o.show()
-            o.place()
-        hwnd = int(self.primary.winId())
-        for i, (key, _) in HOTKEYS.items():
-            if not user32.RegisterHotKey(hwnd, i, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, ord(key)):
-                print('WARNING: Ctrl+Alt+%s is already taken by another program' % key, flush=True)
-        self.exclude = {int(o.winId()) for o in self.overlays}
+        self.show_overlays()
+        self.disp_sig = None
+        self.check_displays()                         # remember the layout we started with
+        self.dtimer = QtCore.QTimer()
+        self.dtimer.timeout.connect(self.check_displays)
+        self.dtimer.start(1000)
+        for sig in (self.qapp.screenAdded, self.qapp.screenRemoved):
+            sig.connect(lambda *_: QtCore.QTimer.singleShot(300, self.check_displays))
         if self.browser.server.start():
             print('browser bridge listening on 127.0.0.1:%d' % self.browser.server.port, flush=True)
         else:
@@ -770,6 +823,63 @@ class App:
             p.drawText(rect, K.AlignCenter, 'A/D walk  Space jump  L grapple  R weave  B board  T trick  Esc')
 
 
+class _Tee:
+    """Writes to the console and to the log file (time-stamped lines)."""
+    def __init__(self, stream, log):
+        self.stream, self.log, self.bol = stream, log, True
+
+    def write(self, s):
+        if self.stream is not None:
+            try:
+                self.stream.write(s)
+            except (OSError, ValueError):
+                pass
+        try:
+            for part in s.splitlines(True):
+                if self.bol:
+                    self.log.write(time.strftime('%H:%M:%S '))
+                self.log.write(part)
+                self.bol = part.endswith('\n')
+            self.log.flush()
+        except (OSError, ValueError):
+            pass
+        return len(s)
+
+    def flush(self):
+        if self.stream is not None:
+            try:
+                self.stream.flush()
+            except (OSError, ValueError):
+                pass
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+def open_log(path=None):
+    """Console output and errors also go to a log file (the previous run's file is kept as .1). Holds nothing
+    personal: monitor sizes, window counts, error tracebacks."""
+    path = path or os.environ.get('DP_LOG') or os.path.join(os.path.expanduser('~'), 'DesktopPlaygroundLocal',
+                                                             'logs', 'desktop.log')
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.exists(path) and os.path.getsize(path) > 0:
+            os.replace(path, path + '.1')
+        log = open(path, 'w', encoding='utf-8', buffering=1)
+    except OSError:
+        return None
+    log.write('Desktop Playground log, started %s\n' % time.strftime('%Y-%m-%d %H:%M:%S'))
+    sys.stdout = _Tee(sys.stdout, log)
+    sys.stderr = _Tee(sys.stderr, log)
+
+    def hook(tp, val, tb):
+        import traceback
+        print('UNCAUGHT ERROR:', file=sys.stderr)
+        traceback.print_exception(tp, val, tb, file=sys.stderr)
+    sys.excepthook = hook
+    return path
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Desktop Playground prototype')
     ap.add_argument('--scale', type=float, default=3.0, help='physical screen pixels per game pixel (default 3)')
@@ -782,6 +892,9 @@ def main(argv=None):
     ap.add_argument('--debug', '--debug-boxes', dest='debug', action='store_true',
                     help='show collision geometry (also Ctrl+Alt+D)')
     a = ap.parse_args(argv)
+    logpath = open_log()
+    if logpath:
+        print('log: %s' % logpath, flush=True)
     qapp = QtWidgets.QApplication(sys.argv[:1])
     app = App(qapp, a.scale, SP.assets_dir(a.assets), a.debug, use_vision=a.vision, use_uia=not a.no_uia)
     app.start()
