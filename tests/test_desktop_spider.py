@@ -507,7 +507,8 @@ class ClimbWrapPull(unittest.TestCase):
         i.vm = -1                                                     # climb up
         settle(sp, i, 40)
         self.assertLess(sp.y, y0 - 40 * m.WEBWALK_SPD * 0.9)          # webwalk_spd 3 px/step upward
-        self.assertAlmostEqual(sp.x, 400.0, delta=0.5)
+        self.assertAlmostEqual(sp.x, 400.0 - R, delta=0.5)            # feet on the strand, body on its left side
+        self.assertAlmostEqual(sp.tilt, 90.0, delta=3)               # rotated to stand on it
         i = Input()
         i.jump_pressed = True
         sp.step(i)

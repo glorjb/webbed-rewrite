@@ -44,6 +44,11 @@ FADE_TIME = 120            # oWeb fade_time (oWeb_Create_0 L35): frames a loose 
 MIN_PIECE = 20.0           # split_web keeps a cut piece only if its current length is >= 20 px (asm 0x4cbcef)
 COMPLEX_WEBS = 20          # oWeb_Draw_0 L19: at most 20 webs a frame are drawn as wobbling ropes
 STEP_PLUCK = 0.025         # draw_spider: a foot landing on a web: slack_v = 0.025 * random_sign()
+DIP_MAX = 8.0              # DESKTOP: the dip a load presses into a strand is at most this (px) ...
+DIP_MAX_FRAC = 0.06        # ... and at most this fraction of the strand's length (webs react, not too much)
+DIP_K = 0.3                # DESKTOP: spring toward the loaded shape (per frame) ...
+DIP_DAMP = 0.75            # ... and its damping: a small bounce on landing, then it settles
+DIP_OVERSHOOT = 1.25       # a bounce may swing at most this far past the cap
 
 
 class End:
@@ -119,6 +124,10 @@ class Strand:
         self.pluck = False               # pluck_string: set by a foot / jump, taken by the web's next update
         self.note_due = False            # start a new note now (after this frame's slack update)
         self.note = None                 # the aTwang voice (desktop/audio.py)
+        self.dip = 0.0                   # sideways bend (px, along perp()) where a load presses on the strand
+        self.dip_v = 0.0
+        self.dip_t = 0.5                 # where along the strand (0..1) the bend is
+        self.loads = []                  # [(t, fx, fy)] point loads this frame (N): the spider's weight, a grapple
 
     def current(self):
         return math.hypot(self.b.x - self.a.x, self.b.y - self.a.y)
@@ -129,6 +138,30 @@ class Strand:
         over = (self.current() - self.length) / self.stretch
         f = PULL * TAUT_GAIN * over
         return f if f > 0.1 else 0.0
+
+    def unit(self):
+        L = self.current() or 1e-9
+        return (self.b.x - self.a.x) / L, (self.b.y - self.a.y) / L
+
+    def perp(self):
+        """Unit normal (-uy, ux)."""
+        ux, uy = self.unit()
+        return -uy, ux
+
+    def point(self, t):
+        """Point at t along the strand as it is drawn: straight, plus the dip (a kink at dip_t) where it is loaded."""
+        x, y = self.a.x + (self.b.x - self.a.x) * t, self.a.y + (self.b.y - self.a.y) * t
+        if self.dip:
+            dt = min(max(self.dip_t, 1e-6), 1 - 1e-6)
+            w = t / dt if t <= dt else (1 - t) / (1 - dt)
+            px, py = self.perp()
+            x += px * self.dip * w
+            y += py * self.dip * w
+        return x, y
+
+    def proj(self, x, y):
+        """t (0..1) of the point of the straight strand closest to (x, y)."""
+        return self.closest(x, y)[1]
 
     def closest(self, x, y):
         """(distance, t along the strand, point) of the closest point to (x, y)."""
@@ -208,6 +241,33 @@ def rope_points(x1, y1, x2, y2, slack, step=2.0):
         off = (1 - 4 * (r - 0.5) ** 2) * amp * math.sin(-r * k) * slack
         pts.append((x1 + ux * d * r + nx * off, y1 + uy * d * r + ny * off))
     return pts
+
+
+class StrandPoint:
+    """A point at a fraction t along a strand: where a grapple holds a web (no node, no mass). Follows the strand as
+    it moves and bends; when the strand is split or cut, moves to whichever strand now runs through that point."""
+
+    def __init__(self, weaver, strand, t):
+        self.weaver, self.strand, self.t = weaver, strand, t
+        self.x, self.y = strand.point(t)
+        self.key = (SOURCE, 's%d' % strand.id)
+
+    def update(self, world):
+        s = self.strand
+        if s not in self.weaver.strands or s.fade:
+            best = None
+            for c in self.weaver.strands:
+                if c.fade:
+                    continue
+                d, t, _ = c.closest(self.x, self.y)
+                if d <= 4.0 and 0.0 < t < 1.0 and (best is None or d < best[0]):
+                    best = (d, c, t)
+            if best is None:
+                return False                                 # cut away: let go
+            _, self.strand, self.t = best
+            self.key = (SOURCE, 's%d' % self.strand.id)
+        self.x, self.y = self.strand.point(self.t)
+        return True
 
 
 class Weaver:
@@ -364,6 +424,7 @@ class Weaver:
                     self.rope = max(MIN_ROPE, math.hypot(sp.x - node.x, sp.y - node.y))
                 elif self.a is not None:
                     self._finish(node, on_web)
+                    sp.cling_cd = max(getattr(sp, 'cling_cd', 0), 20)   # don't grab the strand just spun
                 self.shot = None
             else:
                 s['x'], s['y'] = nx, ny
@@ -371,6 +432,7 @@ class Weaver:
                 if s['travelled'] > m.MAX_WEAVE_DIST:
                     if s['stage'] == 'b' and self.a is not None:
                         self._finish(self._spider_node(sp, world), False)
+                        sp.cling_cd = max(getattr(sp, 'cling_cd', 0), 20)
                     self.shot = None
         if self.a is not None and not self.a.alive:
             self.a = None
@@ -397,13 +459,18 @@ class Weaver:
             if n.end is not None:
                 n.x, n.y = n.end.x, n.end.y
         load = None                                          # the spider's half weight on the strand it walks
-        key = sp.cling if getattr(sp, 'cling', None) else (sp.ground_id if sp.grounded else None)
+        for st in self.strands:
+            st.loads = []
+        key = sp.cling if getattr(sp, 'cling', None) else None
         if isinstance(key, tuple) and key[0] == SOURCE:
             st = self.strand_by_key(key)
             if st is not None:
-                d, t, _ = st.closest(sp.x, sp.y + 11)
+                t = getattr(sp, 'web_t', None)
+                if t is None:
+                    t = st.proj(sp.x, sp.y)
                 w = 0.5 * MASS_SPIDER * m.GRAVITY_MPS2[1]       # oPlayer_Step_0 L1159-L1169
                 load = ((st.a, w * (1 - t)), (st.b, w * t))
+                st.loads.append((t, 0.0, w))
         anchor = getattr(sp, 'anchor_end', None)
         if isinstance(anchor, Node) and sp.forces.get('grapple'):
             gx, gy = sp.forces['grapple']                    # the grapple pulls the web node toward the spider
@@ -412,6 +479,18 @@ class Weaver:
             f = math.hypot(gx, gy)
             scale = min(1.0, cap / f) if f > 1e-9 else 0.0
             anchor.fx_ext, anchor.fy_ext = -gx * scale, -gy * scale
+        elif isinstance(anchor, StrandPoint) and sp.forces.get('grapple') and anchor.strand in self.strands:
+            gx, gy = sp.forces['grapple']                    # a grapple on a strand pulls its two ends (by t)
+            st, t = anchor.strand, anchor.t
+            cap = GRAPPLE_HOLD * 2 * PULL
+            f = math.hypot(gx, gy)
+            scale = min(1.0, cap / f) if f > 1e-9 else 0.0
+            fx, fy = -gx * scale, -gy * scale
+            st.a.fx_ext += fx * (1 - t)
+            st.a.fy_ext += fy * (1 - t)
+            st.b.fx_ext += fx * t
+            st.b.fy_ext += fy * t
+            st.loads.append((t, fx, fy))
         h = H / SUBSTEPS
         for _ in range(SUBSTEPS):
             for n in self.nodes:
@@ -457,6 +536,7 @@ class Weaver:
         self.wrap_corners(world)
         self.update_fading()
         self.update_slack()
+        self.update_dips()
         keep = []
         for s in self.strands:
             cl = s.current()
@@ -500,6 +580,26 @@ class Weaver:
             if abs(s.slack_v) < 0.01 and abs(s.slack) < 0.01:
                 s.slack_v = 0.0
                 s.slack = 0.0                                # APPROX: stop drawing a sub-pixel wobble
+
+    def update_dips(self):
+        """DESKTOP: a point load F at t bends a taut strand of tension T by F_perp * t (1 - t) * L / T (a string under
+        a point load), capped at DIP_MAX / DIP_MAX_FRAC of its length; the bend springs toward that shape."""
+        for s in self.strands:
+            target = 0.0
+            L = s.current()
+            if s.loads and L > 1e-6 and not s.fade:
+                t, fx, fy = s.loads[0]
+                px, py = s.perp()
+                fp = sum(lf[1] * px + lf[2] * py for lf in s.loads)
+                tension = max(s.tension(), PULL)
+                cap = min(DIP_MAX, DIP_MAX_FRAC * L)
+                target = max(-cap, min(cap, fp * t * (1 - t) * L / tension))
+                s.dip_t = t
+            s.dip_v = (s.dip_v + (target - s.dip) * DIP_K) * DIP_DAMP
+            lim = DIP_OVERSHOOT * min(DIP_MAX, DIP_MAX_FRAC * L)
+            s.dip = max(-lim, min(lim, s.dip + s.dip_v))
+            if not s.loads and abs(s.dip) < 0.05 and abs(s.dip_v) < 0.05:
+                s.dip = s.dip_v = 0.0
 
     def pluck_key(self, key, dv):
         """A foot landed on the strand behind collider key: slack_v = dv, pluck_string = 1 (draw_spider)."""
@@ -612,7 +712,10 @@ class Weaver:
         for s in self.strands:
             if s.fade:
                 continue
-            if s.slack and complex_drawn < COMPLEX_WEBS:
+            if s.dip:                                        # bent under a load: a kink at the load
+                k = s.point(s.dip_t)
+                out += [(s.a.x, s.a.y, k[0], k[1]), (k[0], k[1], s.b.x, s.b.y)]
+            elif s.slack and complex_drawn < COMPLEX_WEBS:
                 complex_drawn += 1
                 pts = rope_points(s.a.x, s.a.y, s.b.x, s.b.y, s.slack)
                 out += [(p[0], p[1], q[0], q[1]) for p, q in zip(pts, pts[1:])]

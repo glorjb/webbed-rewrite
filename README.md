@@ -24,7 +24,7 @@ the real game.
 | 🎯 **Grapple like the game** | Hold to shoot a web at the cursor and get pulled. Two crosshairs: one at the mouse, one where the web will actually hit. |
 | 🕸️ **Weave real webs** | Aim between two points to string a thread. Threads are taut, join where they cross, sprout connector strands to nearby webs, bend around window corners, and **pull windows** when loaded. |
 | 👀 **Laser eyes** | The game's laser: shots fly at the cursor and slice through your webs; cut threads drop, swing from what they still hang on and fade out. |
-| 🧗 **Climb and swing** | Climb steep threads, swing on the weave strand, reel in and out. |
+| 🧗 **Walk on threads, swing** | Touch a thread and it becomes the floor at any angle: the spider turns to stand on it (upside down underneath), walks along it and across junctions, and the thread sags and bounces a little under it. Swing on the weave strand, reel in and out. Grappling a thread holds it without adding a knot. |
 | 🔊 **The game's sounds** | Footsteps, web shots, laser eyes, plucked and snapping threads (each web rings a note tuned to its tension) and hard landings, played by the game's own rules (which sound, when, how loud, at what pitch). Read from your copy at runtime. |
 | 🛹 **Skateboard** | The original board's deck and wheel geometry: push, ollie, kickflip, and get towed by your own grapple. |
 | 🖥️ **Multi-monitor, high DPI** | Every monitor gets its own overlay; the spider crosses where monitors meet. |
