@@ -24,6 +24,7 @@ the real game.
 | 🎯 **Grapple like the game** | Hold to shoot a web at the cursor and get pulled. Two crosshairs: one at the mouse, one where the web will actually hit. |
 | 🕸️ **Weave real webs** | Aim between two points to string a thread. Threads are taut, join where they cross, sprout connector strands to nearby webs, bend around window corners, and **pull windows** when loaded. |
 | 🧗 **Climb and swing** | Climb steep threads, swing on the weave strand, reel in and out. |
+| 🔊 **The game's sounds** | Footsteps, web shots, snapping threads and hard landings, played by the game's own rules (which sound, when, how loud, at what pitch). Read from your copy at runtime. |
 | 🛹 **Skateboard** | The original board's deck and wheel geometry: push, ollie, kickflip, and get towed by your own grapple. |
 | 🖥️ **Multi-monitor, high DPI** | Every monitor gets its own overlay; the spider crosses where monitors meet. |
 | 📜 **Scroll-proof** | Webs anchored to a page or app stay pinned to the content as you scroll. |
@@ -36,7 +37,7 @@ Requirements: Windows 10/11, Python 3.11+ and a copy of *Webbed* (Steam app 1390
 pip install PySide6 comtypes numpy pywin32
 ```
 
-**1. Extract the sprites from your own copy (once).** Using
+**1. Extract the sprites and sounds from your own copy (once).** Using
 [UndertaleModTool](https://github.com/UnderminersTeam/UndertaleModTool)'s CLI and the script in this repository,
 write them to a folder *outside* the repo:
 
@@ -70,6 +71,7 @@ file when reporting a problem.
 | `Ctrl+Alt+S` | Summon the spider to the mouse cursor |
 | `Ctrl+Alt+B` | Drop a skateboard at the cursor (up to 3) |
 | `Ctrl+Alt+D` | Debug view: show every collider and where it came from |
+| `Ctrl+Alt+V` | Sound on / off |
 | `Ctrl+Alt+Q` | Quit |
 
 **In control mode** the overlays capture keyboard and mouse on every monitor. `Esc` hands them back.
@@ -93,6 +95,7 @@ file when reporting a problem.
 | `--assets <dir>` | Location of the extracted sprites |
 | `--controls` | Start in control mode |
 | `--debug` | Start with the debug view on |
+| `--mute` | Start with sound off |
 | `--no-uia` | Don't read app/page structure (windows only; lowest CPU) |
 | `--vision` | Experimental: screen-pixel checks and visual rectangle detection (more CPU) |
 
@@ -173,7 +176,8 @@ Tests that compare against recordings of the original game are skipped when no c
 A working prototype, under active development. Next up:
 
 - [ ] Tuning pass from live play (web stiffness, window drag, CPU use of the app scanner)
-- [ ] The game's exact spider leg and body animation, sounds and particles
+- [x] The game's leg gait and its footstep, web and impact sounds
+- [ ] The rest of the spider animation (leg reach, body bob, air and web poses), web plucks and particles
 - [ ] Ride skateboards found in pictures; draw your own ramps
 - [ ] One-click launcher, settings panel, start with Windows, saved webs
 

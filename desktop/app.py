@@ -13,6 +13,7 @@ Global hotkeys (RegisterHotKey; they never reach other programs):
                  mode and clicks reach your windows again.
     Ctrl+Alt+S   summon: drop the spider at the mouse cursor
     Ctrl+Alt+D   debug view: collision geometry (windows, page elements from the browser bridge, anchors)
+    Ctrl+Alt+V   sound on/off
     Ctrl+Alt+Q   quit
 """
 import argparse
@@ -34,6 +35,7 @@ from desktop import uia_source as UIA                      # noqa: E402
 from desktop import skateboard as SK                       # noqa: E402
 from desktop import vision as VIS                          # noqa: E402
 from desktop import screencap as CAP                       # noqa: E402
+from desktop import audio as AU                            # noqa: E402
 
 user32 = ctypes.windll.user32
 user32.GetWindowLongW.restype = ctypes.c_long
@@ -42,7 +44,8 @@ GWL_EXSTYLE = -20
 WS_EX_TRANSPARENT, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE = 0x20, 0x80000, 0x80, 0x08000000
 WM_HOTKEY = 0x0312
 MOD_ALT, MOD_CONTROL, MOD_NOREPEAT = 0x1, 0x2, 0x4000
-HOTKEYS = {1: ('C', 'controls'), 2: ('Q', 'quit'), 3: ('S', 'summon'), 4: ('D', 'debug'), 5: ('B', 'board')}
+HOTKEYS = {1: ('C', 'controls'), 2: ('Q', 'quit'), 3: ('S', 'summon'), 4: ('D', 'debug'), 5: ('B', 'board'),
+           6: ('V', 'mute')}
 MAX_BOARDS = 3
 SWP_NOZORDER, SWP_NOACTIVATE = 0x4, 0x10
 WINDOW_REFRESH_MS = 100
@@ -144,7 +147,7 @@ class Overlay(QtWidgets.QWidget):
 
 
 class App:
-    def __init__(self, qapp, scale, assets, debug_boxes=False, use_vision=False, use_uia=True):
+    def __init__(self, qapp, scale, assets, debug_boxes=False, use_vision=False, use_uia=True, sound=True):
         self.qapp = qapp
         self.K = float(scale)                       # physical pixels per game pixel
         self.debug_boxes = debug_boxes
@@ -182,6 +185,16 @@ class App:
         self.capture = VIS.ScreenCache(CAP.grab_bgra, self.mons)
         self.vision = VIS.VisualCheck(self.capture.grab)
         self.rect_finder = VIS.RectDetector(self.capture, self.mons) if use_vision else None
+        self.mixer = AU.Mixer()
+        self.sfx = AU.Sfx(self.mixer)
+        self.audio_out = None
+        if sound:
+            got = AU.load_sounds(self.mixer, assets, self.sfx.all_names())
+            self.audio_out = AU.QtOutput(self.mixer, self.qapp)
+            print('sound: %d/%d effects loaded%s' % (len(got), len(self.sfx.all_names()), (
+                ', OFF (%s)' % self.audio_out.error) if self.audio_out.error else ''), flush=True)
+        else:
+            self.sfx.muted = True
         self._rects_seen = None
         self.use_uia = use_uia
         self.vision_cands = {}
@@ -409,6 +422,11 @@ class App:
             self.update_all()
         elif what == 'board':
             self.spawn_board()
+        elif what == 'mute':
+            self.sfx.muted = not self.sfx.muted
+            if self.sfx.muted:
+                self.mixer.voices = []
+            print('sound', 'OFF' if self.sfx.muted else 'ON', flush=True)
         elif what == 'summon':
             c = self.cursor_game()
             self.spider = Spider(self.world, x=c[0], y=c[1], weaver=self.spider.weaver)
@@ -514,7 +532,9 @@ class App:
         stepped = False
         while self.acc >= 1 / 60:
             self.step_boards(inp)
+            n_ev = len(self.spider.weaver.events)
             self.spider.step(inp)
+            self.sfx.step(self.spider, self.spider.weaver.events[n_ev:])
             inp.jump_pressed = False
             self.acc -= 1 / 60
             stepped = True
@@ -891,12 +911,14 @@ def main(argv=None):
                     help='do not read app / browser-tab elements via UI Automation (window edges only)')
     ap.add_argument('--debug', '--debug-boxes', dest='debug', action='store_true',
                     help='show collision geometry (also Ctrl+Alt+D)')
+    ap.add_argument('--mute', action='store_true', help='no sound effects (toggle with Ctrl+Alt+V)')
     a = ap.parse_args(argv)
     logpath = open_log()
     if logpath:
         print('log: %s' % logpath, flush=True)
     qapp = QtWidgets.QApplication(sys.argv[:1])
-    app = App(qapp, a.scale, SP.assets_dir(a.assets), a.debug, use_vision=a.vision, use_uia=not a.no_uia)
+    app = App(qapp, a.scale, SP.assets_dir(a.assets), a.debug, use_vision=a.vision, use_uia=not a.no_uia,
+              sound=not a.mute)
     app.start()
     if a.controls:
         app.set_controls(True)
@@ -907,6 +929,8 @@ def main(argv=None):
         return qapp.exec()
     finally:
         app.stop()
+        if app.audio_out is not None:
+            app.audio_out.stop()
 
 
 if __name__ == '__main__':

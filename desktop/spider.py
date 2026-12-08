@@ -112,6 +112,9 @@ class Spider:
         self.local = world.near(self.x, self.y, LEGSPAN + 40)
         self.feet_up = -1
         self.footsteps = []           # (x, y, speed) of feet that landed this step: footstep sounds, particles
+        self.fired = False            # a web was shot this step (web shot sound)
+        self.impact = 0.0             # check_impact's dv = |v_prev| - |v| of this step's collisions, px/frame
+        self.impact_at = None         # contact point of the last collision this step
         for leg in self.legs:
             leg.foot = list(self.ground_target(leg))
             leg.planted = True
@@ -216,6 +219,8 @@ class Spider:
     def step(self, inp):
         self.frame += 1
         self.aim = inp.aim
+        self.fired = False
+        self.impact_at = None
         self.follow_world()
         self.local = self.world.near(self.x, self.y, LEGSPAN + 40)
         on = self.world.get(self.ground_id) if isinstance(self.ground_id, tuple) else None
@@ -263,8 +268,10 @@ class Spider:
         self.swing_rope(inp)
         was_grounded = self.grounded
         vy_before = self.vy
+        speed_before = math.hypot(self.vx, self.vy)
         self.grounded, self.ground_id = False, None
         self.collide(prev)
+        self.impact = (speed_before - math.hypot(self.vx, self.vy)) / m.ROOM_SPEED   # check_impact L5 (px/frame)
         self.land_speed = max(0.0, vy_before) if self.grounded and not was_grounded else 0.0
         if self.drop > 0:
             self.drop -= 1
@@ -434,6 +441,7 @@ class Spider:
         """Resolve velocity against a contact normal (restitution VALIDATED, bounce threshold Box2D)."""
         vn = self.vx * nx + self.vy * ny
         if vn < 0:
+            self.impact_at = (self.x - nx * R, self.y - ny * R)
             e = RESTITUTION if -vn > BOX2D_BOUNCE_MIN else 0.0
             self.vx -= (1 + e) * vn * nx
             self.vy -= (1 + e) * vn * ny
@@ -476,6 +484,7 @@ class Spider:
             self.shot = {'x': sx, 'y': sy, 'gh': m.lengthdir_x(SHOT_SPEED, d), 'gv': m.lengthdir_y(SHOT_SPEED, d),
                          'travelled': 0.0}          # launch VALIDATED (W1)
             self.shoot_anim = SHOOT_TIME
+            self.fired = True
         s = self.shot
         if s is not None and self.anchor is None:
             nx, ny = s['x'] + s['gh'], s['y'] + s['gv']

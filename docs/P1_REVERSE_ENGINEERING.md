@@ -289,6 +289,13 @@ with a known `P` is recovered exactly (`tests/test_analyze_grapple.py`). Three s
   - cut: `aTwangSnap`, pitch `clamp(1/(max(len,1)/75), 0.01, 100)`, falloff `current_length·1.5` to `·3`;
   - pluck: `aTwang` at the midpoint, pitch quantised to the **48-step tuning table** (0.25…3.77), gain
     `clamp(avg_slack_v·2, 0, 1)`, then smoothed (pitch lerp 0.25, gain lerp 0.1, cap 0.5).
+- **Web shot SFX** (oPlayer_Step_0 L192–L196, asm 0xa7e4b0, **Verified IDs**): `webshot_timer = webshot_delay`; unless
+  `web_sound` is still playing, `web_sound = audio_play_sound_on(audio_em, choose(aThwip2, aThwip3), 0, 1)` (sounds 151, 152,
+  asset volume 0.5) with pitch `random_range(0.9, 1.1)`.
+- **Impact gain by object** (`check_impact` L17–L20): the player (object 94, which also shakes the screen) uses
+  `clamp((|Δv|−4)/10, 0, 1)`; every other object uses `clamp((|Δv|−1)/5, 0, 1)`. Δv is in px/frame (`phy_speed`).
+- **Audio falloff:** the game sets emitter falloffs but never calls `audio_falloff_set_model`, so the runner default
+  (no distance attenuation) applies; the listener sits at the player, `z = −32`.
 - **Player SFX:** death `aCartoonyDeath` with 10 `pt_puff_cloud`, angular velocity `sign(tilt_momentum+vx)·500`, and respawn after `alarm[0] = 75`; respawn `aPopMouth1`. *High.*
 - **Shaders:** 7 recovered as source. *Verified.*
 

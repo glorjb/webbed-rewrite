@@ -272,6 +272,7 @@ class Weaver:
         self.shot = {'x': sx, 'y': sy, 'gh': m.lengthdir_x(m.WEB_WEAVE_SPEED, d),
                      'gv': m.lengthdir_y(m.WEB_WEAVE_SPEED, d), 'travelled': 0.0, 'stage': stage}
         sp.shoot_anim = 10
+        sp.fired = True
 
     def _finish(self, b, b_on_web):
         a = self.a
