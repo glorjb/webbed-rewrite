@@ -42,6 +42,8 @@ MIN_ROPE = 16.0            # shortest swing rope (px)
 REEL_SPD = 3.0             # px/step: W / S shorten / lengthen the swing rope (DESKTOP)
 FADE_TIME = 120            # oWeb fade_time (oWeb_Create_0 L35): frames a loose web takes to fade away
 MIN_PIECE = 20.0           # split_web keeps a cut piece only if its current length is >= 20 px (asm 0x4cbcef)
+COMPLEX_WEBS = 20          # oWeb_Draw_0 L19: at most 20 webs a frame are drawn as wobbling ropes
+STEP_PLUCK = 0.025         # draw_spider: a foot landing on a web: slack_v = 0.025 * random_sign()
 
 
 class End:
@@ -111,6 +113,12 @@ class Strand:
         self.stretch = m.web_stretch_for(self.length)                              # RECOVERED
         self.buf = [self.current()] * 3
         self.fade = 0                    # frames left of fading out (oWeb alarm[1]); 0 = anchored
+        self.slack = 0.0                 # vibration (oWeb_Step_0 L54-L68): drawn as a wobble, plays the note
+        self.slack_v = 0.0
+        self.avg_slack_v = -1.0
+        self.pluck = False               # pluck_string: set by a foot / jump, taken by the web's next update
+        self.note_due = False            # start a new note now (after this frame's slack update)
+        self.note = None                 # the aTwang voice (desktop/audio.py)
 
     def current(self):
         return math.hypot(self.b.x - self.a.x, self.b.y - self.a.y)
@@ -181,6 +189,25 @@ def _cross(p1, p2, p3, p4):
     t = ((p3[0] - p1[0]) * (p4[1] - p3[1]) - (p3[1] - p1[1]) * (p4[0] - p3[0])) / d
     u = ((p3[0] - p1[0]) * (p2[1] - p1[1]) - (p3[1] - p1[1]) * (p2[0] - p1[0])) / d
     return (t, u) if 0.02 < t < 0.98 and 0.02 < u < 0.98 else None
+
+
+def rope_points(x1, y1, x2, y2, slack, step=2.0):
+    """gml_Script_draw_rope: a wave across the line, amplitude min(len / 5, 32) * slack under a parabola envelope,
+    wavelength 64 + 128 * (1 - slack). APPROX: the vertex spacing (`step`) is not decoded."""
+    d = math.hypot(x2 - x1, y2 - y1)
+    if d < 1e-6:
+        return [(x1, y1), (x2, y2)]
+    amp = min(d / 5.0, 32.0)
+    k = d / (64.0 + (1.0 - slack) * 128.0) * math.pi
+    ux, uy = (x2 - x1) / d, (y2 - y1) / d
+    nx, ny = uy, -ux                                         # point_direction + 90 (screen y down)
+    n = max(2, int(d / step))
+    pts = []
+    for i in range(n + 1):
+        r = i / n                                            # fraction along the line from the first end
+        off = (1 - 4 * (r - 0.5) ** 2) * amp * math.sin(-r * k) * slack
+        pts.append((x1 + ux * d * r + nx * off, y1 + uy * d * r + ny * off))
+    return pts
 
 
 class Weaver:
@@ -429,6 +456,7 @@ class Weaver:
                 world.web_pull[wid] = (f[0] + n.fx, f[1] + n.fy - NODE_MASS * m.GRAVITY_MPS2[1])
         self.wrap_corners(world)
         self.update_fading()
+        self.update_slack()
         keep = []
         for s in self.strands:
             cl = s.current()
@@ -453,6 +481,44 @@ class Weaver:
                 w = world.work_of(n.x, n.y)
                 n.x, n.y = min(max(n.x, w[0]), w[2]), min(max(n.y, w[1]), w[3])
                 n.vx = n.vy = 0.0
+
+    def update_slack(self):
+        """oWeb_Step_0 L54-L68: each anchored web's slack is a damped spring, k = clamp(4 / stretch, 0, 1)."""
+        for s in self.strands:
+            s.note_due, s.pluck = s.pluck, False             # the note starts after the slack update (L82)
+            if s.fade:                                       # not anchored: slack_v = 0 and slack settles (L72-L73)
+                s.slack_v = 0.0
+                s.slack *= 0.95                              # APPROX: the exact settling step is not decoded
+                continue
+            k = min(max(4.0 / s.stretch, 0.0), 1.0)
+            s.slack_v = min(max(s.slack_v, -1.0), 1.0)
+            s.slack_v += -k * s.slack
+            s.slack = min(max(s.slack + s.slack_v, -1.0), 1.0)
+            s.avg_slack_v = s.slack_v if s.avg_slack_v == -1 else s.avg_slack_v + (s.slack_v - s.avg_slack_v) * 0.5
+            s.slack_v *= 0.95
+            s.slack *= 0.95
+            if abs(s.slack_v) < 0.01 and abs(s.slack) < 0.01:
+                s.slack_v = 0.0
+                s.slack = 0.0                                # APPROX: stop drawing a sub-pixel wobble
+
+    def pluck_key(self, key, dv):
+        """A foot landed on the strand behind collider key: slack_v = dv, pluck_string = 1 (draw_spider)."""
+        s = self.strand_by_key(key)
+        if s is not None and not s.fade:
+            s.slack_v = dv
+            s.pluck = True
+
+    def jump_pluck(self, key, x, y):
+        """Jumping off a web (oPlayer_Step_0 L1347-L1360): slack_v += (1 - d / current_length) * sign2(slack_v),
+        d = distance of the take-off point from the web's first end."""
+        s = self.strand_by_key(key)
+        if s is None or s.fade:
+            return
+        cl = max(s.current(), 1e-6)
+        _, t, (px, py) = s.closest(x, y)
+        d = math.hypot(px - s.a.x, py - s.a.y)
+        s.slack_v += (cl - d) / cl * (1.0 if s.slack_v >= 0 else -1.0)
+        s.pluck = True
 
     def update_fading(self):
         """oWeb_Alarm_0 / oWeb_Step_0 L6-L17: a web with a loose end (a free node holding at most one web) starts
@@ -535,8 +601,24 @@ class Weaver:
         return [(s.a.x, s.a.y, s.b.x, s.b.y) for s in self.strands if not s.fade]
 
     def fading_lines(self):
-        """[(x1, y1, x2, y2, alpha)] of the webs fading out (oWeb_Draw_0 L3: alpha = alarm[1] / fade_time)."""
-        return [(s.a.x, s.a.y, s.b.x, s.b.y, s.fade / FADE_TIME) for s in self.strands if s.fade]
+        """[(x1, y1, x2, y2, alpha)] of the webs fading out (oWeb_Draw_0 L3: alpha eases toward
+        1 - (1 - alarm[1] / fade_time)^2; the 0.25 lerp is left out)."""
+        return [(s.a.x, s.a.y, s.b.x, s.b.y, 1 - (1 - s.fade / FADE_TIME) ** 2) for s in self.strands if s.fade]
+
+    def draw_segments(self):
+        """Line segments of the anchored webs as drawn: straight, or as draw_rope wobbles while their slack is not 0
+        (at most COMPLEX_WEBS of them, oWeb_Draw_0 L19-L25)."""
+        out, complex_drawn = [], 0
+        for s in self.strands:
+            if s.fade:
+                continue
+            if s.slack and complex_drawn < COMPLEX_WEBS:
+                complex_drawn += 1
+                pts = rope_points(s.a.x, s.a.y, s.b.x, s.b.y, s.slack)
+                out += [(p[0], p[1], q[0], q[1]) for p, q in zip(pts, pts[1:])]
+            else:
+                out.append((s.a.x, s.a.y, s.b.x, s.b.y))
+        return out
 
     def strand(self, sp):
         """Lines being woven right now: [(x1, y1, x2, y2)]."""

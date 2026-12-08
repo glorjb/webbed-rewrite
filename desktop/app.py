@@ -678,7 +678,7 @@ class App:
         def q(v):
             return round(v * 10)
         legs = tuple((q(l.foot[0]), q(l.foot[1]), l.rank) for l in sp.legs)
-        lines = tuple(tuple(q(v) for v in ln) for ln in sp.weaver.lines() + sp.weaver.strand(sp)
+        lines = tuple(tuple(q(v) for v in ln) for ln in sp.weaver.draw_segments() + sp.weaver.strand(sp)
                       + sp.weaver.fading_lines())
         lasers = tuple((q(s.x), q(s.y), sp.lasers.sprite_frame(s)) for s in sp.lasers.shots) +             tuple((q(i[0]), q(i[1]), i[2]) for i in sp.lasers.impacts)
         nodes = tuple((q(n.x), q(n.y)) for n in sp.weaver.nodes)
@@ -711,8 +711,9 @@ class App:
         if lines:
             xs = [v for ln in lines for v in (ln[0], ln[2])]
             ys = [v for ln in lines for v in (ln[1], ln[3])]
-            r = r.united(QtCore.QRectF(min(xs) * S - 12, min(ys) * S - 12, (max(xs) - min(xs)) * S + 24,
-                                       (max(ys) - min(ys)) * S + 24))
+            pad = 34 * S                              # + a plucked web's wobble (draw_rope: at most 32 px)
+            r = r.united(QtCore.QRectF(min(xs) * S - pad, min(ys) * S - pad, (max(xs) - min(xs)) * S + 2 * pad,
+                                       (max(ys) - min(ys)) * S + 2 * pad))
         for b in self.world.boards:
             r = r.united(QtCore.QRectF((b.x - 24) * S, (b.y - 24) * S, 48 * S, 48 * S))
         for c in (self.cross, self.mouse):
@@ -814,7 +815,7 @@ class App:
                     ox, oy = SK.rot(lx, ly, b.angle)
                     self.draw(p, self.board_spr[1], 0, b.x + ox, b.y + oy, 1, 1, b.wheel_rot)
                 self.draw(p, self.board_spr[0], 0, b.x, b.y, 1, 1, b.angle)
-        lines = sp.weaver.lines() + sp.weaver.strand(sp)
+        lines = sp.weaver.draw_segments() + sp.weaver.strand(sp)
         grapple_end = sp.anchor or ((sp.shot['x'], sp.shot['y']) if sp.shot else None)
         if grapple_end:
             gsx, gsy = sp.spinneret()

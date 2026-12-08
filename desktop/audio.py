@@ -23,10 +23,13 @@ import wave
 
 import numpy as np
 
+import webbed_model as m
+
 RATE = 44100
 FOOTSTEPS = ['aLittleFeetSoft_0%d' % i for i in range(1, 9)]
 WEB_SHOT = ['aThwip2', 'aThwip3']              # choose(151, 152) at oPlayer_Step_0 L195 (asm 0xa7e4b0)
 WEB_SNAP = 'aTwangSnap'
+PLUCK = 'aTwang'                               # sound 60: a web's note (oWeb_Step_0 L82-L114)
 LASER = 'aLaserEyes'                           # sound 147 (oPlayer_Step_0 L1457), pitch random_range(0.95, 1.05)
 IMPACT_DEFAULT = ['aDirtImpact_0%d' % i for i in range(1, 7)]   # default cell of the material-pair grid
 FOOTSTEP_DELAY = 4
@@ -50,10 +53,24 @@ def read_wav(path):
 
 
 class Voice:
-    __slots__ = ('data', 'pos', 'step', 'gl', 'gr', 'name')
+    __slots__ = ('data', 'pos', 'step', 'gl', 'gr', 'name', 'gain', 'pitch', 'pan', 'vol', 'rate_k', 'release')
 
-    def __init__(self, name, data, step, gl, gr):
-        self.name, self.data, self.pos, self.step, self.gl, self.gr = name, data, 0.0, step, gl, gr
+    def __init__(self, name, data, rate_k, vol, gain, pitch, pan):
+        self.name, self.data, self.pos, self.rate_k, self.vol = name, data, 0.0, rate_k, vol
+        self.release = None          # [samples left, total] while fading out
+        self.set(gain, pitch, pan)
+
+    def set(self, gain=None, pitch=None, pan=None):
+        """audio_sound_gain / audio_sound_pitch on a playing sound."""
+        if gain is not None:
+            self.gain = gain
+        if pitch is not None:
+            self.pitch = max(pitch, 1e-3)
+        if pan is not None:
+            self.pan = max(-1.0, min(1.0, pan))
+        g = self.gain * self.vol
+        self.step = self.pitch * self.rate_k
+        self.gl, self.gr = g * min(1.0, 1.0 - self.pan), g * min(1.0, 1.0 + self.pan)
 
 
 class Mixer:
@@ -74,9 +91,7 @@ class Mixer:
         if snd is None or gain <= 0:
             return None
         data, rate, vol = snd
-        g = gain * vol
-        pan = max(-1.0, min(1.0, pan))
-        v = Voice(name, data, max(pitch, 1e-3) * rate / self.rate, g * min(1.0, 1.0 - pan), g * min(1.0, 1.0 + pan))
+        v = Voice(name, data, rate / self.rate, vol, gain, pitch, pan)
         if len(self.voices) >= self.max_voices:
             self.voices.pop(0)    # the oldest voice gives way
         self.voices.append(v)
@@ -84,6 +99,12 @@ class Mixer:
 
     def playing(self, voice):
         return voice is not None and voice in self.voices
+
+    def fade_out(self, voice, ms):
+        """audio_sound_gain(voice, 0, ms): a linear fade, then the voice stops."""
+        if self.playing(voice):
+            n = max(1, int(self.rate * ms / 1000.0))
+            voice.release = [n, n]
 
     def render(self, n):
         """n stereo frames as a float32 (n, 2) array."""
@@ -98,10 +119,15 @@ class Mixer:
                 i0 = i.astype(np.int64)
                 f = (i - i0).astype(np.float32)
                 s = v.data[i0] * (1 - f) + v.data[np.minimum(i0 + 1, last)] * f
+                if v.release is not None:
+                    left, total = v.release
+                    env = np.clip((left - np.arange(m)) / total, 0.0, 1.0).astype(np.float32)
+                    s = s * env
+                    v.release[0] = left - n
                 out[:m, 0] += s * v.gl
                 out[:m, 1] += s * v.gr
             v.pos += v.step * n
-            if v.pos < last:
+            if v.pos < last and (v.release is None or v.release[0] > 0):
                 keep.append(v)
         self.voices = keep
         out *= self.master
@@ -178,6 +204,9 @@ class Sfx:
             if g > 0:
                 at = getattr(sp, 'impact_at', None) or me
                 self.play(self.rng.choice(IMPACT_DEFAULT), g, 1.0, at, me)
+        wv = getattr(sp, 'weaver', None)
+        if wv is not None:
+            self.web_notes(wv.strands, me)
         for ev in events:
             if ev[0] == 'snap':
                 s = ev[1]
@@ -186,8 +215,32 @@ class Sfx:
             elif ev[0] == 'cut':
                 self.play(WEB_SNAP, 1.0, clamp(1 / (max(ev[1].length, 1) / 75), 0.01, 100), ev[2], me)
 
+    def web_notes(self, strands, me):
+        """oWeb_Step_0 L82-L114: a plucked web plays aTwang at its midpoint, tuned to its tension; while the note
+        rings its pitch follows the web (lerp 0.25) and its gain the web's vibration (lerp 0.1, at most 0.5)."""
+        for s in strands:
+            ratio = (1.0 / (s.length / 75.0)) * (s.current() / s.length)
+            gain = clamp(s.avg_slack_v * 2, 0.0, 1.0)
+            if ratio > 1.5:
+                gain /= ratio * ratio
+            if s.note_due:
+                s.note_due = False
+                if self.mixer.playing(s.note):
+                    self.mixer.fade_out(s.note, 50 / max(ratio, 1e-6))
+                mid = ((s.a.x + s.b.x) / 2, (s.a.y + s.b.y) / 2)
+                s.note = self.play(PLUCK, 1.0, m.get_pitch_in_tune(ratio), mid, me)
+                if s.note is not None:
+                    s.note.set(gain=gain)
+            elif s.note is not None:
+                v = s.note
+                if not self.mixer.playing(v):
+                    s.note = None                            # playing_note = audio_is_playing(note)
+                elif v.release is None:
+                    v.set(gain=clamp(v.gain + (gain - v.gain) * 0.1, 0.0, 0.5),
+                          pitch=clamp(v.pitch + (m.get_pitch_in_tune(ratio) - v.pitch) * 0.25, 0.01, 100))
+
     def all_names(self):
-        return FOOTSTEPS + WEB_SHOT + [WEB_SNAP, LASER] + IMPACT_DEFAULT
+        return FOOTSTEPS + WEB_SHOT + [WEB_SNAP, LASER, PLUCK] + IMPACT_DEFAULT
 
 
 class QtOutput:

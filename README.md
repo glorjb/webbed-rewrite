@@ -25,7 +25,7 @@ the real game.
 | 🕸️ **Weave real webs** | Aim between two points to string a thread. Threads are taut, join where they cross, sprout connector strands to nearby webs, bend around window corners, and **pull windows** when loaded. |
 | 👀 **Laser eyes** | The game's laser: shots fly at the cursor and slice through your webs; cut threads drop, swing from what they still hang on and fade out. |
 | 🧗 **Climb and swing** | Climb steep threads, swing on the weave strand, reel in and out. |
-| 🔊 **The game's sounds** | Footsteps, web shots, snapping threads and hard landings, played by the game's own rules (which sound, when, how loud, at what pitch). Read from your copy at runtime. |
+| 🔊 **The game's sounds** | Footsteps, web shots, laser eyes, plucked and snapping threads (each web rings a note tuned to its tension) and hard landings, played by the game's own rules (which sound, when, how loud, at what pitch). Read from your copy at runtime. |
 | 🛹 **Skateboard** | The original board's deck and wheel geometry: push, ollie, kickflip, and get towed by your own grapple. |
 | 🖥️ **Multi-monitor, high DPI** | Every monitor gets its own overlay; the spider crosses where monitors meet. |
 | 📜 **Scroll-proof** | Webs anchored to a page or app stay pinned to the content as you scroll. |
@@ -49,11 +49,13 @@ UndertaleModCli load "C:\Program Files (x86)\Steam\steamapps\common\Webbed\data.
 
 That folder is the default; point elsewhere with `--assets <folder>` or the `DP_ASSETS` environment variable.
 
-**2. Run it** from the repository root:
+**2. Run it:** double-click `run.bat` (it installs the Python packages on first run), or from the repository root:
 
 ```powershell
 python -m desktop
 ```
+
+`run.bat` passes options through, e.g. `run.bat --mute`.
 
 The spider drops onto your taskbar. Press **Ctrl+Alt+C** to take control.
 
@@ -179,7 +181,8 @@ A working prototype, under active development. Next up:
 
 - [ ] Tuning pass from live play (web stiffness, window drag, CPU use of the app scanner)
 - [x] The game's leg gait and its footstep, web and impact sounds
-- [ ] The rest of the spider animation (leg reach, body bob, air and web poses), web plucks and particles
+- [x] Laser eyes; plucked webs wobble and ring a tuned note
+- [ ] The rest of the spider animation (leg reach, body bob, air and web poses) and particles
 - [ ] Ride skateboards found in pictures; draw your own ramps
 - [ ] One-click launcher, settings panel, start with Windows, saved webs
 

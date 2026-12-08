@@ -313,6 +313,28 @@ with a known `P` is recovered exactly (`tests/test_analyze_grapple.py`). Three s
     drawn at alpha `alarm[1]/fade_time`, and it is destroyed when the alarm ends;
   - while it fades it pulls only loose nodes, so the free end swings under gravity and the web's own tension;
   - `oWebNode`: density 2, linear damping 2, angular damping 20.
+- **Web vibration and note** (`oWeb_Step_0` L54–L114, `oWeb_Draw_0`, `draw_rope`; **High**):
+  - each anchored web's `slack` is a damped spring with `k = clamp(4/stretch, 0, 1)`. Each frame:
+    `slack_v = clamp(slack_v, −1, 1) − k·slack`, then `slack = clamp(slack + slack_v, −1, 1)`;
+    `avg_slack_v = lerp(avg_slack_v, slack_v, 0.5)`; both are then multiplied by 0.95 and zeroed below 0.01;
+  - plucks:
+    - a foot landing on a web sets `slack_v = 0.025·random_sign()`;
+    - jumping off a web adds `(current_length − d)/current_length · sign2(slack_v)`, where d is the distance from the
+      first end;
+    - both set `pluck_string`;
+  - the note is `aTwang` at the midpoint:
+    - `ratio = (75/length)·(current_length/length)`, pitch `get_pitch_in_tune(ratio)`;
+    - gain `clamp(avg_slack_v·2, 0, 1)`, divided by `ratio²` only when `ratio > 1.5` (compound `/=` inside the if,
+      asm 0xb89bd9);
+    - a re-pluck fades the old note out over `50/ratio` ms;
+    - while it rings, pitch follows with lerp 0.25 and gain with lerp 0.1, capped at 0.5;
+    - `sim/webbed_model.pluck_pitch` uses `avg_slack_v/length` in place of `current_length/length`, an earlier
+      misreading; the desktop uses the reading above;
+  - drawing:
+    - when `slack ≠ 0`, the web is drawn with `draw_rope`: amplitude `min(len/5, 32)·slack` under the envelope
+      `1 − 4(r − ½)²`, wavelength `64 + 128·(1 − slack)`;
+    - at most 20 webs per frame are drawn this way;
+    - a fading web's alpha eases toward `1 − (1 − alarm[1]/fade_time)²`.
 - **Player SFX:** death `aCartoonyDeath` with 10 `pt_puff_cloud`, angular velocity `sign(tilt_momentum+vx)·500`, and respawn after `alarm[0] = 75`; respawn `aPopMouth1`. *High.*
 - **Shaders:** 7 recovered as source. *Verified.*
 

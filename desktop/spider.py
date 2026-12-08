@@ -60,6 +60,7 @@ class Input:
 
 from desktop.colliders import World, resolve_circle  # noqa: E402,F401  (re-exported)
 from desktop.laser import Lasers  # noqa: E402
+from desktop.webs import STEP_PLUCK as WEB_STEP_PLUCK  # noqa: E402
 
 
 class Leg:
@@ -244,6 +245,8 @@ class Spider:
             self.drop = 12                                       # DESKTOP: drop through a one-way platform
         # jump: VALIDATED velocity; allowed with a web out (movement and grappling are not exclusive)
         if inp.jump_pressed and (self.grounded or self.coyote > 0):
+            if self.grounded and isinstance(self.ground_id, tuple) and self.ground_id[0] == 'webs':
+                self.weaver.jump_pluck(self.ground_id, self.x, self.y + R)
             self.vy = -JUMP_PXPS
             self.grounded = False
             self.coyote = 0
@@ -611,6 +614,8 @@ class Spider:
                 o = self._surface_origin(key)
                 leg.on = (key, tx - o[0], ty - o[1]) if o is not None else None
                 self.footsteps.append((tx, ty, math.hypot(self.vx, self.vy) / m.ROOM_SPEED))   # sound, particles
+                if isinstance(key, tuple) and key[0] == 'webs':                   # stepping on a web plucks it
+                    self.weaver.pluck_key(key, WEB_STEP_PLUCK * random.choice((-1, 1)))
             return
         d = math.hypot(leg.foot[0] - tx, leg.foot[1] - ty)
         if d > self.STEP_DIST and (feet_up in (-1, leg.group) or d > self.FORCE_STEP_DIST):
