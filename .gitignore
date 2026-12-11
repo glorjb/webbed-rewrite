@@ -5,6 +5,7 @@ extracted/
 *.ogg
 *.wav
 *.png
+*.npy
 # Lifted/decompiled original game code stays local
 *.gml
 *.lift

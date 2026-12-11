@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/media/hero.svg" alt="Desktop Playground: a spider walking on a thread between two windows, firing a laser" width="100%">
+  <img src="docs/media/Webbed.jpg" alt="Desktop Playground: Webbed" width="100%">
 </p>
 
 <p align="center">
