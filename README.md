@@ -1,11 +1,24 @@
-# Desktop Playground
+<p align="center">
+  <img src="docs/media/hero.svg" alt="Desktop Playground: a spider walking on a thread between two windows, firing a laser" width="100%">
+</p>
+
+<p align="center">
+  <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?logo=windows&logoColor=white">
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776ab?logo=python&logoColor=white">
+  <img alt="PySide6" src="https://img.shields.io/badge/UI-PySide6-41cd52?logo=qt&logoColor=white">
+  <img alt="231 tests" src="https://img.shields.io/badge/tests-231%20passing-brightgreen">
+  <img alt="Fan project" src="https://img.shields.io/badge/fan%20project-no%20game%20assets-orange">
+</p>
 
 **The spider from *Webbed* (2021), loose on your Windows desktop.**
 
 It walks on your windows, jumps between monitors, grapples onto buttons and images inside apps and web pages,
-spins webs between windows, drags them around, climbs its own threads, swings, and rides a skateboard. The physics
-isn't approximated by eye. It is recovered from the original game's compiled code and checked against recordings of
-the real game.
+spins webs between windows, drags them around, climbs its own threads, swings, shoots lasers and rides a
+skateboard. The physics isn't approximated by eye. It is recovered from the original game's compiled code and
+checked against recordings of the real game.
+
+[Quick start](#quick-start) · [Controls](#controls) · [Troubleshooting](#troubleshooting) · [How it works](#how-it-works) ·
+[Status](#status)
 
 > This is a fan project. It is not affiliated with Sbug Games, and **it contains no assets from *Webbed***. You
 > need your own copy of the game; the sprites are read at runtime from a local extraction that never enters this
@@ -29,6 +42,13 @@ the real game.
 | 🛹 **Skateboard** | The original board's deck and wheel geometry: push, ollie, kickflip, and get towed by your own grapple. |
 | 🖥️ **Multi-monitor, high DPI** | Every monitor gets its own overlay; the spider crosses where monitors meet. |
 | 📜 **Scroll-proof** | Webs anchored to a page or app stay pinned to the content as you scroll. |
+
+## In 30 seconds
+
+1. Extract the sprites from your copy of *Webbed* once ([step 1 below](#quick-start)).
+2. Double-click `run.bat`. The spider drops onto your taskbar.
+3. Press `Ctrl+Alt+C`, then **hold left mouse** to grapple, **hold right mouse** to weave a thread, **hold middle
+   mouse** to cut it with your eyes. `Esc` gives your mouse and keyboard back.
 
 ## Quick start
 
@@ -115,6 +135,29 @@ python browser\install_bridge.py
 
 Then load `browser\extension` as an unpacked extension (Developer mode) and reload your tabs. Full details,
 privacy notes and troubleshooting are in [browser/README.md](browser/README.md).
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| Nothing appears | Check `%USERPROFILE%\DesktopPlaygroundLocal\logs\desktop.log`. A `sprite metadata not found` error means the extraction step was skipped or is in another folder: pass `--assets <folder>`. |
+| `run.bat` closes at once | Python isn't installed or isn't on `PATH` (`py -3` or `python`). Install Python 3.11+ from python.org and tick "Add to PATH". |
+| A hotkey does nothing | Another program already owns that key combination. The log says `WARNING: Ctrl+Alt+X is already taken by another program`. |
+| No sound | `Ctrl+Alt+V` toggles it; `--mute` starts with it off. Sounds are read from the same extraction as the sprites. |
+| The spider vanishes on one monitor | That is the fullscreen guard: it hides while a game, video or presentation covers a monitor. |
+| High CPU in a busy app | Start with `--no-uia` to stop reading app structure (windows only). |
+| Can't click anything | You are in control mode. Press `Esc` or `Ctrl+Alt+C`. `Ctrl+Alt+Q` quits. |
+
+## FAQ
+
+**Does it touch my windows or files?** It draws a click-through overlay and reads window rectangles and app
+structure. It never injects input into other apps, and the browser extension never reads page content.
+
+**Why Python?** The physics runs at 60 Hz on a handful of bodies, and the overlay is Qt. Python is nowhere near
+the bottleneck, and it keeps the recovered formulas readable next to the tests that check them.
+
+**Is it the real game?** No. It is a separate program that re-implements the game's recovered rules. You need your
+own copy of *Webbed* for the art and sound.
 
 ## How it works
 
