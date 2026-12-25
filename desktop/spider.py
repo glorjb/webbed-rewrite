@@ -60,6 +60,7 @@ class Input:
 
 from desktop.colliders import World, resolve_circle  # noqa: E402,F401  (re-exported)
 from desktop.laser import Lasers  # noqa: E402
+from desktop.particles import MIN_DV, WEB_HIT, Sparks  # noqa: E402
 from desktop.webs import STEP_PLUCK as WEB_STEP_PLUCK  # noqa: E402
 
 
@@ -122,6 +123,8 @@ class Spider:
         self.fired = False            # a web was shot this step (web shot sound)
         self.impact = 0.0             # check_impact's dv = |v_prev| - |v| of this step's collisions, px/frame
         self.impact_at = None         # contact point of the last collision this step
+        self.impact_key = None        # what it hit (collider key, or 'floor' / 'wall' / 'ceiling')
+        self.sparks = Sparks()        # sparks off metal surfaces (desktop/particles.py)
         self.lasers = Lasers()        # laser eye shots and their impacts (desktop/laser.py)
         self.lasered = False          # a laser was fired this step (sound)
         self.recoil = None            # laser recoil force (N) for this step
@@ -239,7 +242,9 @@ class Spider:
         self.frame += 1
         self.aim = inp.aim
         self.fired = False
-        self.impact_at = None
+        self.impact_at = self.impact_key = None
+        self.impact = 0.0
+        self.sparks.step()
         self.recoil = self.lasers.trigger(self, inp)
         self.lasered = self.recoil is not None
         self.follow_world()
@@ -249,6 +254,8 @@ class Spider:
             self.drop = 12                                       # DESKTOP: drop through a one-way platform
         # jump: VALIDATED velocity; allowed with a web out (movement and grappling are not exclusive)
         if inp.jump_pressed and self.cling is None and (self.grounded or self.coyote > 0):
+            if self.grounded:                                    # L1323: the kick-off hits the ground, away from the jump
+                self.sparks.hit(self.ground_id, self.x, self.y + R, 270.0, JUMP_PXPS / m.ROOM_SPEED)
             self.vy = -JUMP_PXPS
             self.grounded = False
             self.coyote = 0
@@ -274,7 +281,6 @@ class Spider:
             self.grab_strand()
         if self.cling is not None:
             self.climb(inp)
-            self.impact = 0.0
             self.animate()
             return
         self.forces = self.compose_forces(inp)
@@ -291,9 +297,12 @@ class Spider:
         was_grounded = self.grounded
         vy_before = self.vy
         speed_before = math.hypot(self.vx, self.vy)
+        dir_before = m.point_direction(0, 0, self.vx, self.vy)
         self.grounded, self.ground_id = False, None
         self.collide(prev)
         self.impact = (speed_before - math.hypot(self.vx, self.vy)) / m.ROOM_SPEED   # check_impact L5 (px/frame)
+        if abs(self.impact) > MIN_DV and self.impact_at is not None:                 # check_impact L25-L29
+            self.sparks.hit(self.impact_key, *self.impact_at, dir_before, abs(self.impact))
         self.land_speed = max(0.0, vy_before) if self.grounded and not was_grounded else 0.0
         if self.drop > 0:
             self.drop -= 1
@@ -520,7 +529,7 @@ class Spider:
         """Resolve velocity against a contact normal (restitution VALIDATED, bounce threshold Box2D)."""
         vn = self.vx * nx + self.vy * ny
         if vn < 0:
-            self.impact_at = (self.x - nx * R, self.y - ny * R)
+            self.impact_at, self.impact_key = (self.x - nx * R, self.y - ny * R), ident
             e = RESTITUTION if -vn > BOX2D_BOUNCE_MIN else 0.0
             self.vx -= (1 + e) * vn * nx
             self.vy -= (1 + e) * vn * ny
@@ -578,6 +587,7 @@ class Spider:
                     self.anchor_end = StrandPoint(self.weaver, st, st.proj(hx, hy))
                 else:
                     self.anchor_end = End(hx, hy, key, self.world)
+                    self.sparks.hit(key, hx, hy, m.point_direction(0, 0, s['gh'], s['gv']), WEB_HIT)     # L536
                 s['x'], s['y'] = hx, hy
             else:
                 s['x'], s['y'] = nx, ny

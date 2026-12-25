@@ -6,7 +6,7 @@
   <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?logo=windows&logoColor=white">
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776ab?logo=python&logoColor=white">
   <img alt="PySide6" src="https://img.shields.io/badge/UI-PySide6-41cd52?logo=qt&logoColor=white">
-  <img alt="231 tests" src="https://img.shields.io/badge/tests-231%20passing-brightgreen">
+  <img alt="243 tests" src="https://img.shields.io/badge/tests-243%20passing-brightgreen">
   <img alt="Fan project" src="https://img.shields.io/badge/fan%20project-no%20game%20assets-orange">
 </p>
 
@@ -225,7 +225,8 @@ A working prototype, under active development. Next up:
 - [ ] Tuning pass from live play (web stiffness, window drag, CPU use of the app scanner)
 - [x] The game's leg gait and its footstep, web and impact sounds
 - [x] Laser eyes; plucked webs wobble and ring a tuned note
-- [ ] The rest of the spider animation (leg reach, body bob, air and web poses) and particles
+- [x] Sparks off window edges when it lands, jumps or sticks a web (the game's metal surfaces)
+- [ ] The rest of the spider animation (leg reach, body bob, air and web poses)
 - [ ] Ride skateboards found in pictures; draw your own ramps
 - [ ] One-click launcher, settings panel, start with Windows, saved webs
 

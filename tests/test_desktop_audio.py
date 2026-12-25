@@ -109,7 +109,7 @@ class Rules(unittest.TestCase):
         self.assertEqual(self.mx.voices, [])
         self.sfx.step(FakeSpider(impact=9.0, impact_at=(100, 108)))
         v = self.mx.voices[0]
-        self.assertIn(v.name, AU.IMPACT_DEFAULT)
+        self.assertIn(v.name, AU.IMPACT_SOFT)                   # ordinary ground
         self.assertAlmostEqual(max(v.gl, v.gr), 0.5, places=5)  # clamp((9 - 4) / 10, 0, 1)
 
     def test_snap_pitch_follows_length(self):
@@ -152,7 +152,7 @@ class SpiderSounds(unittest.TestCase):
             sp.step(Input())
             sfx.step(sp)
             names += [v.name for v in mx.voices[n:]]
-        thumps = [n for n in names if n in AU.IMPACT_DEFAULT]
+        thumps = [n for n in names if n in AU.IMPACT_SOFT]
         self.assertEqual(len(thumps), 1)
 
 

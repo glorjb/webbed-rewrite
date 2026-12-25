@@ -25,13 +25,16 @@ import numpy as np
 
 import webbed_model as m
 
+from desktop.particles import METAL, material
+
 RATE = 44100
 FOOTSTEPS = ['aLittleFeetSoft_0%d' % i for i in range(1, 9)]
 WEB_SHOT = ['aThwip2', 'aThwip3']              # choose(151, 152) at oPlayer_Step_0 L195 (asm 0xa7e4b0)
 WEB_SNAP = 'aTwangSnap'
 PLUCK = 'aTwang'                               # sound 60: a web's note (oWeb_Step_0 L82-L114)
 LASER = 'aLaserEyes'                           # sound 147 (oPlayer_Step_0 L1457), pitch random_range(0.95, 1.05)
-IMPACT_DEFAULT = ['aDirtImpact_0%d' % i for i in range(1, 7)]   # default cell of the material-pair grid
+IMPACT_DEFAULT = ['aDirtImpact_0%d' % i for i in range(1, 7)]   # default cell of the grid: the spider against metal
+IMPACT_SOFT = ['aSoftImpacts_0%d' % i for i in range(1, 5)]     # cell [2, 4]: the spider against ordinary ground
 FOOTSTEP_DELAY = 4
 LISTENER_Z = 32.0                              # audio_listener_position(x, y, -32)
 
@@ -203,7 +206,8 @@ class Sfx:
             g = clamp((abs(dv) - 4) / 10, 0.0, 1.0)
             if g > 0:
                 at = getattr(sp, 'impact_at', None) or me
-                self.play(self.rng.choice(IMPACT_DEFAULT), g, 1.0, at, me)
+                metal = material(getattr(sp, 'impact_key', None)) == METAL
+                self.play(self.rng.choice(IMPACT_DEFAULT if metal else IMPACT_SOFT), g, 1.0, at, me)
         wv = getattr(sp, 'weaver', None)
         if wv is not None:
             self.web_notes(wv.strands, me)
@@ -240,7 +244,7 @@ class Sfx:
                           pitch=clamp(v.pitch + (m.get_pitch_in_tune(ratio) - v.pitch) * 0.25, 0.01, 100))
 
     def all_names(self):
-        return FOOTSTEPS + WEB_SHOT + [WEB_SNAP, LASER, PLUCK] + IMPACT_DEFAULT
+        return FOOTSTEPS + WEB_SHOT + [WEB_SNAP, LASER, PLUCK] + IMPACT_DEFAULT + IMPACT_SOFT
 
 
 class QtOutput:

@@ -285,6 +285,21 @@ with a known `P` is recovered exactly (`tests/test_analyze_grapple.py`). Three s
     `aSolidOnWood_01–03`, stone `aStoneOnStone_01–04`, metal `aMetalOnMetal_01–03`.
 
   The player is material 4. *The grid-creation call is mislabelled by the lifter (`ds_grid_create` inferred); Medium.*
+  **Lookup (`check_impact` L12, asm 0x507814; runtime get 0x11b8830 / set 0x11b8a40, High):** the cell is
+  `grid[x = other.material, y = self.material]`. Player 4, plain ground (`oSolid`) 2, metal (`oMetal`) 5. So the player
+  against plain ground is cell [2, 4], `aSoftImpacts_01–04`. Against metal it is [5, 4], which is never set (only
+  [4, 5] is), so the default `aDirtImpact` set plays.
+- **Impact particles** (`trigger_impact_particles`, `oSolid_Alarm_5`, `oMetal_Alarm_5` asm 0xb7ba90, **High**):
+  - a hit stores its position, direction and strength on the surface and sets `alarm[5] = 1`; if the alarm is already
+    armed, only a hit at least as strong replaces it;
+  - callers: `check_impact` when `|Δv| > 1` (direction of the previous velocity, strength `|Δv|`), the player's jump
+    (L1323: direction jump + 180, strength jump speed), a web that sticks (L536: the shot's direction, strength 2);
+  - plain ground does nothing. Metal: `pt_spark` in direction hit + 180 ± 60, count
+    `clamp(floor(strength / 2), 0, 2) · 1.5`. Mud: `pt_mud_splash`, same spread, count `clamp(strength, 1, 5)`;
+  - `pt_spark`: speed 2–6 (−0.05 per frame), gravity 0.05, life 15–30, white → orange → red, alpha 0.95, sprite
+    oriented along its path;
+  - desktop mapping (**DESKTOP**): window edges are metal; the taskbar and page elements are plain ground. The count
+    1.5 is taken as 1 (**APPROX**, the runtime's rounding was not checked).
 - **Web SFX (Verified IDs):**
   - cut: `aTwangSnap`, pitch `clamp(1/(max(len,1)/75), 0.01, 100)`, falloff `current_length·1.5` to `·3`;
   - pluck: `aTwang` at the midpoint, pitch quantised to the **48-step tuning table** (0.25…3.77), gain

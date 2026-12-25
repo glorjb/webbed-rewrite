@@ -37,6 +37,7 @@ from desktop import skateboard as SK                       # noqa: E402
 from desktop import vision as VIS                          # noqa: E402
 from desktop import screencap as CAP                       # noqa: E402
 from desktop import audio as AU                            # noqa: E402
+from desktop import particles as PT                        # noqa: E402
 
 user32 = ctypes.windll.user32
 user32.GetWindowLongW.restype = ctypes.c_long
@@ -174,6 +175,11 @@ class App:
             self.laser_spr = (ls['sBullet'], ls['sBulletImpact'])
         except (KeyError, FileNotFoundError):
             self.laser_spr = None
+        try:
+            self.spark_spr = SP.load_sprites(assets, ['sSpark'], QtGui.QPixmap)['sSpark']
+        except (KeyError, FileNotFoundError):
+            self.spark_spr = None
+        self.spark_tints = {}
         self.cross = None                            # crosshair: eases toward the predicted web hit (lerp, L170)
         self.mouse = None
         self.mons = WE.monitors()
@@ -681,6 +687,7 @@ class App:
         lines = tuple(tuple(q(v) for v in ln) for ln in sp.weaver.draw_segments() + sp.weaver.strand(sp)
                       + sp.weaver.fading_lines())
         lasers = tuple((q(s.x), q(s.y), sp.lasers.sprite_frame(s)) for s in sp.lasers.shots) +             tuple((q(i[0]), q(i[1]), i[2]) for i in sp.lasers.impacts)
+        sparks = tuple((q(s.x), q(s.y), s.age) for s in sp.sparks.items)
         nodes = tuple((q(n.x), q(n.y)) for n in sp.weaver.nodes)
         boards = tuple((q(b.x), q(b.y), q(b.angle), q(b.wheel_rot)) for b in self.world.boards)
         shot = (q(sp.shot['x']), q(sp.shot['y'])) if sp.shot else None
@@ -690,7 +697,7 @@ class App:
             hud = tuple((q(c[0]), q(c[1])) if c else None for c in (self.cross, self.mouse))
         reach = sp.walk_phase if sp.grounded and abs(sp.vx) > 5 else None
         return (q(sp.x), q(sp.y), sp.draw_tilt(), sp.facing, sp.shoot_anim, reach, legs, lines, nodes, boards, shot,
-                anchor, self.controls, hud, self.debug_boxes, lasers)
+                anchor, self.controls, hud, self.debug_boxes, lasers, sparks)
 
     def scene_rect(self):
         """Physical-pixel bounding box of everything drawn this frame."""
@@ -714,6 +721,8 @@ class App:
             pad = 34 * S                              # + a plucked web's wobble (draw_rope: at most 32 px)
             r = r.united(QtCore.QRectF(min(xs) * S - pad, min(ys) * S - pad, (max(xs) - min(xs)) * S + 2 * pad,
                                        (max(ys) - min(ys)) * S + 2 * pad))
+        for s in sp.sparks.items:
+            r = r.united(QtCore.QRectF((s.x - 6) * S, (s.y - 6) * S, 12 * S, 12 * S))
         for b in self.world.boards:
             r = r.united(QtCore.QRectF((b.x - 24) * S, (b.y - 24) * S, 48 * S, 48 * S))
         for c in (self.cross, self.mouse):
@@ -732,6 +741,26 @@ class App:
         p.rotate(-angle)
         p.scale(xs * S, ys * S)
         p.drawPixmap(QtCore.QPointF(-spr.ox, -spr.oy), spr.frames[frame % len(spr.frames)])
+        p.restore()
+
+    def draw_sparks(self, p):
+        """sSpark multiplied by the particle's colour (part_type_color3), along its path."""
+        p.save()
+        p.setOpacity(PT.ALPHA)
+        for s in self.spider.sparks.items:
+            col = PT.colour(round(s.fraction * 16) / 16)          # 17 tints are plenty; each is made once
+            spr = self.spark_tints.get(col)
+            if spr is None:
+                frames = []
+                for f in self.spark_spr.frames:
+                    t = QtGui.QPixmap(f)
+                    q = QtGui.QPainter(t)
+                    q.setCompositionMode(QtGui.QPainter.CompositionMode_SourceIn)     # the sprite is pure white
+                    q.fillRect(t.rect(), QtGui.QColor(*col))
+                    q.end()
+                    frames.append(t)
+                spr = self.spark_tints[col] = SP.Sprite('sSpark', frames, self.spark_spr.ox, self.spark_spr.oy)
+            self.draw(p, spr, 0, s.x, s.y, 1, 1, s.dir)
         p.restore()
 
     def paint_debug(self, p):
@@ -833,6 +862,8 @@ class App:
                 self.draw(p, self.laser_spr[0], sp.lasers.sprite_frame(s), s.x, s.y, 1, 1, s.angle)
             for ix, iy, age in sp.lasers.impacts:                       # sBulletImpact at 30 fps
                 self.draw(p, self.laser_spr[1], age // 2, ix, iy)
+        if self.spark_spr and sp.sparks.items:
+            self.draw_sparks(p)
         if self.controls and self.cursor_spr:      # crosshairs: mouse (sCursor) and where a web would land
             if self.cross:
                 self.draw(p, self.cursor_spr[1], 0, self.cross[0], self.cross[1], 0.5, 0.5)
