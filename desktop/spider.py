@@ -808,7 +808,8 @@ class Spider:
             if sign(angle_difference(self.tilt, to + 90)) != sign(angle_difference(ang, to)):
                 ang = self.tilt - 90
             to, target = rlerp(ang, to, 0.25), to
-            if abs(angle_difference(to, target)) < 10:
+            off = abs(angle_difference(to, target))
+            if off < 10 or 2 * d * math.sin(math.radians(off / 2)) < 6:
                 leg.up = False
         leg.foot[0], leg.foot[1] = sx + m.lengthdir_x(d, to), sy + m.lengthdir_y(d, to)
 
