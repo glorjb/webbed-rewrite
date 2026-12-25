@@ -695,8 +695,10 @@ class App:
         hud = None
         if self.controls:
             hud = tuple((q(c[0]), q(c[1])) if c else None for c in (self.cross, self.mouse))
-        reach = sp.walk_phase if sp.grounded and abs(sp.vx) > 5 else None
-        return (q(sp.x), q(sp.y), sp.draw_tilt(), sp.facing, sp.shoot_anim, reach, legs, lines, nodes, boards, shot,
+        # the body only leans and breathes by a few pixels: a third of a pixel is one screen pixel
+        body = tuple(round(v * 3) for v in sp.body_points())
+        palps = tuple(tuple(round(v * 3) for v in a[2:4]) + (round(a[4] / 5),) for a in sp.palps.arms)
+        return (q(sp.x), q(sp.y), sp.draw_tilt(), body, palps, sp.lasers.kick(), legs, lines, nodes, boards, shot,
                 anchor, self.controls, hud, self.debug_boxes, lasers, sparks)
 
     def scene_rect(self):
@@ -870,27 +872,27 @@ class App:
             if self.mouse:
                 self.draw(p, self.cursor_spr[0], 0, self.mouse[0], self.mouse[1], 0.5, 0.5)
         tilt = sp.draw_tilt()                         # snapped to 5 degrees like the game (L880)
-        c, s = math.cos(math.radians(tilt)), math.sin(math.radians(tilt))
-
-        def rot(dx, dy):
-            return sp.x + dx * c + dy * s, sp.y - dx * s + dy * c
-
-        abx, aby = rot(-sp.facing * 3, -6)            # draw order RECOVERED; offsets APPROX
+        body = sp.body_points()
+        abx, aby, headx, heady = body                 # draw order and offsets RECOVERED
         self.draw(p, k['abdomen'], 1, abx, aby, 1, 1, tilt)
         self.draw(p, k['abdomen'], 0, abx, aby, 1, 1, tilt)
-        for leg in sorted(sp.legs, key=lambda l: -l.rank):     # straight legs (skin 0: bent_legs 0)
-            hx, hy = sp.hip(leg)
+        for leg in sorted(sp.legs, key=lambda l: l.index):     # straight legs (skin 0: bent_legs 0)
+            hx, hy = sp.hip(leg, body)
             fx, fy = leg.foot
             d = min(LEGSPAN, math.hypot(fx - hx, fy - hy))
             ang = math.degrees(math.atan2(-(fy - hy), fx - hx))
             self.draw(p, k['leg'], 0, hx, hy, max(d, 2) / 16.0, -1 if leg.side < 0 else 1, ang)
-        hx, hy = rot(sp.facing * 1.5, -5)
-        frame = 0 if sp.shoot_anim <= 0 else 1 + (3 - min(3, sp.shoot_anim * 3 // 10))
-        self.draw(p, k['head'], frame, hx, hy, 1, 1, tilt)
-        reach = 0.5 + 0.5 * math.sin(sp.walk_phase) if sp.grounded and abs(sp.vx) > 5 else 0.0
-        for side in (-1, 1):                          # mirrored pedipalps (RECOVERED); reach APPROX
-            px, py = rot(side * 3, 6 + reach)
-            self.draw(p, k['pedipalp'], 0, px, py, 1, side, -90 - side * 15 + tilt)
+        lean, look = sp.lean()
+        r = math.radians(look)                        # the crown lags the head by head_top_move_ratio 0.4 (L956)
+        self.draw(p, k['head_top'], 0, headx - 0.4 * lean * math.cos(r), heady + 0.4 * lean * math.sin(r), 1, 1, tilt)
+        if math.cos(math.radians(look - tilt - 90)) > 0:                 # looking up (L958-L959)
+            self.draw(p, k['head_top'], 0, headx, heady, 1, 1, tilt)
+        self.draw(p, k['head'], int(sp.lasers.kick() * 5), headx, heady, 1, 1, tilt)   # eyes glow on a shot (L961)
+        for shx, shy, tx, ty, ang, side in sp.palps.arms:                # upper arms, then the tips (L977-L985)
+            self.draw(p, k['pedipalp'], 1, shx, shy, math.hypot(tx - shx, ty - shy) / 8.0, side,
+                      math.degrees(math.atan2(shy - ty, tx - shx)))
+        for shx, shy, tx, ty, ang, side in sp.palps.arms:
+            self.draw(p, k['pedipalp'], 0, tx, ty, 1, side, ang)
         if self.controls:                             # small label above the spider instead of a screen-wide HUD
             p.setPen(QtGui.QColor(255, 255, 255, 235))
             f = QtGui.QFont('Segoe UI')

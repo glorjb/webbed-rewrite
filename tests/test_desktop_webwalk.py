@@ -70,6 +70,7 @@ class AnyAngle(unittest.TestCase):
         run(sp, Input(), 60)
         self.assertIsNotNone(sp.cling)
         self.assertEqual(sp.web_side * st.perp()[1], 1)       # on the underside
+        run(sp, Input(), 40)                                  # the turn overshoots, then settles (L878-L880)
         self.assertAlmostEqual(abs(sp.tilt), 180, delta=3)
         self.assertGreater(sp.y, 420)
         i = Input()

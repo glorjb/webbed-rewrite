@@ -54,14 +54,19 @@ class Lasers:
         self.shots = []
         self.impacts = []          # [x, y, age]
         self.timer = 0             # shoot_timer
+        self.recoil_dir = 0.0
         self.rng = rng or random.Random()
 
     def fire(self, sp, aim):
         ex, ey = sp.eyes()
         d = m.point_direction(ex, ey, aim[0], aim[1])
         self.shots.append(Shot(ex, ey, m.lengthdir_x(SPEED, d), m.lengthdir_y(SPEED, d)))
-        rd = d + 180                                   # recoil_dir
+        rd = self.recoil_dir = d + 180
         return m.lengthdir_x(RECOIL_N, rd), m.lengthdir_y(RECOIL_N, rd)
+
+    def kick(self):
+        """How far the body is thrown back by the last shot, 1 .. 0 (draw_spider L69-L70)."""
+        return (max(0, self.timer) / SHOOT_TIME) ** 2
 
     def trigger(self, sp, inp):
         """oPlayer_Step_0 L1446-L1462. Returns the recoil force (N) for this frame or None."""

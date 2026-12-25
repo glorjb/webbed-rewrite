@@ -683,7 +683,39 @@ Recovered (ground walking, case at 0x5a16af):
   abradius 8, abheight 3 (`set_spider_skin`);
 - the drawn tilt is `round_to(..., 5)` (L880).
 
-Not yet recovered: the per-leg reach `local_378` (L499-L504: from legspan, hipspan, head_lerp and
-`map_range(i, 4, 7, 3, 0)`; the operator helpers 0x42f570 `+`, 0x4160c0 `- int`, 0x421770 `*`, 0x410410 `-`,
-0x433c50 `/ double` are identified, operand order is not), the abdomen / head offsets with breathing (L80-L96),
-and the exact air / web / grapple foot targets.
+Recovered from the annotated assembly (body, reach, air, web and pedipalps; the lifter loses these operands).
+`ld(len, dir)` is `lengthdir_x/y`, `xoff(dx, dy)` a body-local offset turned by `tilt`, speeds are px per frame:
+
+- **Origin (L1014-L1015):** `sx, sy = position + xoff(0, -4)`. Webs, lasers and the whole body hang on it.
+- **Head and abdomen (L69-L103):** `look` is the direction to the cursor, `far = distance / 16`,
+  `b = dsin(3 * breath_timer)` (120 frames), `kick = sqr(shoot_timer / shoot_time)`, `acc = clamp(2 * |dv|, 0, 2)`:
+  - abdomen = `s - ld(clamp(far, 0, 2), look) + xoff(0, b) + ld(kick, recoil_dir) - ld(acc, dir of dv)`;
+  - head = `s + ld(clamp(far, 0, 4), look) + xoff(0, -b - 2) + ld(3 * kick, recoil_dir) + ld(acc, dir of dv)`;
+  - for 30 frames after a jump both ease toward `s -/+ ld(4, jump_anim_dir)` by `sqr(jump_anim_timer / 30) / 2`.
+- **Legs (L499-L510):** `gap = min(legspan / 7, 5.5)`; legs 0-3 rest at `-legspan / 2 + i * gap`, legs 4-7 at
+  `legspan / 2 - map_range(i, 4, 7, 3, 0) * gap`; hips sit across the body at `-hipspan / 2 + i` and
+  `hipspan / 2 + i - 7`. Ground target: `position + xoff(reach, 12) + 3 * (speed - ground speed)`.
+- **Tilt (L343-L366, L878-L880):** `t = rlerp(tilt + tilt_momentum, target_tilt, tilt_acc)`,
+  `tilt_momentum = rlerp(tilt_momentum, t - tilt, 0.1)`, `tilt = round_to(t, 5)` (the stored angle itself snaps).
+  - ground: target eases to `ground_angle` (0.25), `tilt_acc` 0.2;
+  - hanging (grapple, or a web being woven): target = direction to the anchor + 90 (feet to the web), 0.2;
+  - air: the target stays; `tilt_acc` grows by 0.0001 per frame up to 0.1. Coming from hanging, `tilt_acc` starts at 0
+    and `tilt_momentum -= lengthdir_x(vx, tilt) + lengthdir_y(vy, tilt)`: the spider tumbles until it lands.
+- **Air feet (L709-L735):** legs 2-5 aim at `s + xoff(reach, legspan / 2 + |hip|) + 2v`, the others at
+  `s + xoff(hip, legspan / 2 + |hip| - 4) - 2v`, eased by `clamp(1 - sqr(jump_anim_timer / 30), 0, 0.5)`; distance from
+  the hip between `|hip| + 0.26 * legspan` and `|hip| + (0.6 or 0.4) * legspan + 12 * jump`. Between 45 and 180
+  degrees of tilt the `2v` fades and the legs fold under the body.
+- **Hanging feet (L672-L707):** all eight go to `s + ld(min(0.75 * legspan, distance), direction to the anchor)`,
+  turning by 0.25 per frame until within 6 px or 10 degrees.
+- **Web feet (L626-L670):** the ground gait with the reach laid along the web, one ease per frame of
+  `clamp(speed / webwalk_spd, 0.25, 0.85)`, landing within 2 px, forced step beyond 24 px.
+- **Head sprite:** frame `floor(kick * 5)`, so the eyes glow for lasers only. `head_top` is drawn behind it, lagging by
+  `head_top_move_ratio` of the lean, and again unshifted when the cursor is above the head (L956-L961).
+- **Pedipalps (L915-L985):** tips at `head + ld(lean / 2, look) + ld(pedreach, pedreach_angle) + ld(2 * kick, recoil_dir)
+  + xoff(+/-(7 - dcos(pedtimer)), 9 - dcos(pedtimer))`, eased by 0.5, within 16 px. At rest they point down; they reach
+  4 px toward the cursor when `collision_line` finds an `oSolid` within 16 px of the head, 3 px along a jump. A 1 %
+  chance per frame starts a fidget (`pedtimer` runs a full turn by `random_range(-10, 30)`). Upper arms run from
+  `head + xoff(5, 9)` and `xoff(-4, 9)`.
+
+In the app (`desktop/spider.py`) the breathing is rounded to thirds of a pixel, one screen pixel at the default scale.
+Not decoded: an extra offset added to `head_top_offset` on L956 (taken as 0), and the water pose (`foot_mode` 4).
