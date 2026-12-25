@@ -200,6 +200,24 @@ def client_rect(hwnd):
 SWP_NOSIZE, SWP_NOZORDER, SWP_NOACTIVATE, SWP_ASYNCWINDOWPOS = 0x1, 0x4, 0x10, 0x4000
 
 
+def window_token(hwnd):
+    """'pid:creation time' of the window's process, or None when the window is gone. With the handle it names one
+    window for as long as it lives (handles and process ids alone are reused)."""
+    pid = wintypes.DWORD()
+    if not user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid)):
+        return None
+    k32 = ctypes.windll.kernel32
+    k32.OpenProcess.restype = wintypes.HANDLE
+    h = k32.OpenProcess(0x1000, False, pid.value)              # PROCESS_QUERY_LIMITED_INFORMATION
+    made = 0
+    if h:
+        t = [wintypes.FILETIME() for _ in range(4)]
+        if k32.GetProcessTimes(wintypes.HANDLE(h), *[ctypes.byref(v) for v in t]):
+            made = t[0].dwHighDateTime << 32 | t[0].dwLowDateTime
+        k32.CloseHandle(wintypes.HANDLE(h))
+    return '%d:%d' % (pid.value, made)
+
+
 def move_window(hwnd, x, y):
     """Move a top-level window (physical px) without resizing, activating it or changing its z-order. The frame
     rectangle used here is the DWM one; the window rectangle may include invisible resize borders, so the move is

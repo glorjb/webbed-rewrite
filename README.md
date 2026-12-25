@@ -6,7 +6,7 @@
   <img alt="Windows 10/11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?logo=windows&logoColor=white">
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776ab?logo=python&logoColor=white">
   <img alt="PySide6" src="https://img.shields.io/badge/UI-PySide6-41cd52?logo=qt&logoColor=white">
-  <img alt="255 tests" src="https://img.shields.io/badge/tests-255%20passing-brightgreen">
+  <img alt="267 tests" src="https://img.shields.io/badge/tests-267%20passing-brightgreen">
   <img alt="Fan project" src="https://img.shields.io/badge/fan%20project-no%20game%20assets-orange">
 </p>
 
@@ -75,7 +75,8 @@ That folder is the default; point elsewhere with `--assets <folder>` or the `DP_
 python -m desktop
 ```
 
-`run.bat` passes options through, e.g. `run.bat --mute`.
+`run.bat` passes options through, e.g. `run.bat --mute`. After the first run you can double-click `start.pyw` instead,
+which starts without a console window.
 
 The spider drops onto your taskbar. Press **Ctrl+Alt+C** to take control.
 
@@ -83,6 +84,22 @@ It hides itself on any monitor where a game, video or presentation is fullscreen
 plugged in, unplugged or rescaled. Everything it prints also goes to
 `%USERPROFILE%\DesktopPlaygroundLocal\logs\desktop.log` (the previous run is kept as `desktop.log.1`); attach that
 file when reporting a problem.
+
+## Settings
+
+Click the **spider icon next to the clock** (Windows may tuck it under the `^` arrow) for the settings; right-click it
+for a menu. Changes apply at once and are saved in `%USERPROFILE%\DesktopPlaygroundLocal\settings.json`.
+
+| Setting | What it does |
+|---|---|
+| Size | How large the spider and its webs are drawn (1x to 6x) |
+| Sound, volume | Sound effects on or off, and how loud |
+| Stand on things inside apps and web pages | Off: window edges only, less CPU |
+| Keep webs after closing | Your webs come back the next time you start the app |
+| Start when I sign in to Windows | Off by default; adds one entry for your user account and removes it again |
+
+Webs on the screen edges always come back. An end on a window or page comes back while that same window is still open;
+after it was closed (or the PC restarted), that end hangs loose.
 
 ## Controls
 
@@ -115,7 +132,7 @@ file when reporting a problem.
 
 | Option | Meaning |
 |---|---|
-| `--scale 3` | Screen pixels per game pixel (the game's art is drawn at this zoom) |
+| `--scale 3` | Screen pixels per game pixel, for this run only (default: the Size setting) |
 | `--assets <dir>` | Location of the extracted sprites |
 | `--controls` | Start in control mode |
 | `--debug` | Start with the debug view on |
@@ -228,7 +245,7 @@ A working prototype, under active development. Next up:
 - [x] Sparks off window edges when it lands, jumps or sticks a web (the game's metal surfaces)
 - [x] The rest of the spider animation (leg reach, breathing, head follows the cursor, air and web poses)
 - [ ] Ride skateboards found in pictures; draw your own ramps
-- [ ] One-click launcher, settings panel, start with Windows, saved webs
+- [x] Launcher without a console, settings window, start with Windows, saved webs
 
 ## Legal
 

@@ -172,6 +172,7 @@ class BrowserSource:
         self.active = set()
         self.status = {}
         self.matched_tops = set()      # top-level hwnds whose page content is a collider source
+        self.top_of = {}               # source -> top-level hwnd that shows it
 
     def update(self, tops, viewports, docs=None):
         """docs: {top hwnd: web document rect} from UI Automation (exact page areas for any Chromium browser)."""
@@ -207,11 +208,13 @@ class BrowserSource:
                                       float(msg.get('scy', 0)) * dpr / self.scale)
             live.add(src)
             tops_used.add(vp['top'])
+            self.top_of[src] = vp['top']
             self.status[tab] = {'viewport': vp['rect'], 'elements': len(msg.get('els', [])), 'colliders': len(cols),
                                 'dpr': msg.get('dpr'),
                                 'placed_by': 'guess' if vp.get('guessed') else 'uia' if vp.get('uia') else 'hwnd'}
         for src in self.active - live:
             self.world.clear_source(src)
+            self.top_of.pop(src, None)
         self.active = live
         changed = tops_used != self.matched_tops
         self.matched_tops = tops_used

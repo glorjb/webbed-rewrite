@@ -21,6 +21,10 @@ if errorlevel 1 (
 
 echo Starting Desktop Playground. Ctrl+Alt+C control mode, Ctrl+Alt+Q quit.
 %PY% -m desktop %*
+if errorlevel 3 if not errorlevel 4 (
+    pause
+    exit /b 0
+)
 if errorlevel 1 (
     echo.
     echo Desktop Playground stopped with an error. The log is in %USERPROFILE%\DesktopPlaygroundLocal\logs\desktop.log

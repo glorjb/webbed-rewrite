@@ -16,6 +16,8 @@ Global hotkeys (RegisterHotKey; they never reach other programs):
     Ctrl+Alt+D   debug view: collision geometry (windows, page elements from the browser bridge, anchors)
     Ctrl+Alt+V   sound on/off
     Ctrl+Alt+Q   quit
+
+The spider icon next to the clock opens a menu and the settings window (desktop/panel.py).
 """
 import argparse
 import ctypes
@@ -30,7 +32,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from desktop import sprites as SP             # noqa: E402
 from desktop import winenv as WE              # noqa: E402
-from desktop.spider import Spider, World, Input, LEGSPAN   # noqa: E402
+from desktop.spider import Spider, World, Input, LEGSPAN, R   # noqa: E402
 from desktop.browser_bridge import BrowserSource          # noqa: E402
 from desktop import uia_source as UIA                      # noqa: E402
 from desktop import skateboard as SK                       # noqa: E402
@@ -38,6 +40,9 @@ from desktop import vision as VIS                          # noqa: E402
 from desktop import screencap as CAP                       # noqa: E402
 from desktop import audio as AU                            # noqa: E402
 from desktop import particles as PT                        # noqa: E402
+from desktop import settings as ST                         # noqa: E402
+from desktop import webstore                               # noqa: E402
+from desktop import panel                                  # noqa: E402
 
 user32 = ctypes.windll.user32
 user32.GetWindowLongW.restype = ctypes.c_long
@@ -51,6 +56,9 @@ HOTKEYS = {1: ('C', 'controls'), 2: ('Q', 'quit'), 3: ('S', 'summon'), 4: ('D', 
 MAX_BOARDS = 3
 SWP_NOZORDER, SWP_NOACTIVATE = 0x4, 0x10
 WINDOW_REFRESH_MS = 100
+SAVE_WEBS_MS = 10000       # webs are saved this often (when changed) and on quitting
+RESTORE_WAIT_S = 15.0      # how long saved webs wait for their windows and pages before the rest is put back
+ALREADY_RUNNING = 3        # exit code of a second copy
 WIN_MASS_KG = 2.0          # DESKTOP: how heavy a window is for webs / the grapple
 WIN_FRICTION_N = 3.0       # DESKTOP: pull below this does not move a window
 WIN_DAMP = 0.85            # DESKTOP: per-frame velocity damping (windows slide, then stop)
@@ -153,8 +161,10 @@ class Overlay(QtWidgets.QWidget):
 
 
 class App:
-    def __init__(self, qapp, scale, assets, debug_boxes=False, use_vision=False, use_uia=True, sound=True):
+    def __init__(self, qapp, scale, assets, debug_boxes=False, use_vision=False, use_uia=True, sound=True,
+                 settings=None):
         self.qapp = qapp
+        self.settings = settings or ST.Settings()
         self.K = float(scale)                       # physical pixels per game pixel
         self.debug_boxes = debug_boxes
         names = list(SP.SKIN0.values())
@@ -203,17 +213,16 @@ class App:
         self.vision = VIS.VisualCheck(self.capture.grab)
         self.rect_finder = VIS.RectDetector(self.capture, self.mons) if use_vision else None
         self.mixer = AU.Mixer()
+        self.mixer.master = self.settings['volume']
         self.sfx = AU.Sfx(self.mixer)
+        self.assets = assets
         self.audio_out = None
-        if sound:
-            got = AU.load_sounds(self.mixer, assets, self.sfx.all_names())
-            self.audio_out = AU.QtOutput(self.mixer, self.qapp)
-            print('sound: %d/%d effects loaded%s' % (len(got), len(self.sfx.all_names()), (
-                ', OFF (%s)' % self.audio_out.error) if self.audio_out.error else ''), flush=True)
-        else:
-            self.sfx.muted = True
+        self.set_muted(not sound)
+        self.webs_path = os.path.join(ST.local_dir(), 'webs.json')
+        self.pending_webs, self.restore_until, self.webs_saved = [], 0.0, None
+        self.tray = None
         self._rects_seen = None
-        self.use_uia = use_uia
+        self.use_uia, self.uia_started = use_uia, False
         self.vision_cands = {}
         self.use_vision = use_vision
         if use_vision:                                # EXPERIMENTAL pixel checks; the default trusts the app sources
@@ -225,6 +234,134 @@ class App:
         self.win_vel, self.win_rem = {}, {}
         self.fs_mons = set()                          # monitors whose overlay is hidden for a fullscreen program
         self.last_sig = None                          # scene signature of the last repaint
+
+    def set_muted(self, on):
+        """The sounds are loaded when they are first needed, so starting muted costs nothing."""
+        self.sfx.muted = on
+        if on:
+            self.mixer.voices = []
+        elif self.audio_out is None:
+            got = AU.load_sounds(self.mixer, self.assets, self.sfx.all_names())
+            self.audio_out = AU.QtOutput(self.mixer, self.qapp)
+            print('sound: %d/%d effects loaded%s' % (len(got), len(self.sfx.all_names()), (
+                ', OFF (%s)' % self.audio_out.error) if self.audio_out.error else ''), flush=True)
+
+    def icon(self):
+        """The spider's own face, from the local extraction."""
+        def canvas():
+            img = QtGui.QImage(64, 64, QtGui.QImage.Format_ARGB32_Premultiplied)
+            img.fill(0)
+            return img
+        face = canvas()
+        p = QtGui.QPainter(face)
+        for s in (self.k['head_top'], self.k['head']):
+            p.drawPixmap(QtCore.QPointF(32 - s.ox, 32 - s.oy), s.frames[0])
+        p.end()
+        box = QtGui.QRegion(QtGui.QBitmap.fromImage(face.createAlphaMask())).boundingRect()
+        z = max(1, 64 // max(box.width(), box.height(), 1))      # whole pixels stay crisp
+        out = canvas()
+        p = QtGui.QPainter(out)
+        p.drawImage(QtCore.QRect((64 - box.width() * z) // 2, (64 - box.height() * z) // 2,
+                                 box.width() * z, box.height() * z), face, box)
+        p.end()
+        return QtGui.QIcon(QtGui.QPixmap.fromImage(out))
+
+    # ------------------------------------------------------------------ settings
+    def change(self, name, value):
+        """A setting changed by the user (settings window, menu, hotkey): apply it now and save it."""
+        self.settings.set(name, value)
+        value = self.settings[name]
+        if name == 'mute':
+            self.set_muted(value)
+        elif name == 'volume':
+            self.mixer.master = value
+        elif name == 'uia':
+            self.set_uia(value)
+        elif name == 'scale':
+            self.set_scale(value)
+        if self.tray is not None:
+            self.tray.sync()
+
+    def set_uia(self, on):
+        self.use_uia = on
+        if on:
+            if not self.uia_started:
+                self.uia_started = True
+                self.uia.start()
+            return
+        self.uia.set_targets([])                      # the reader idles
+        for src in self.uia_sources:
+            self.world.clear_source(src)
+            self.vision_cands.pop(src, None)
+        self.uia_sources, self.uia_tops = set(), set()
+
+    def set_scale(self, k):
+        """Zoom in or out: windows, webs, boards and the spider stay where they are on the screen."""
+        if k == self.K:
+            return
+        webs, f, sp, w = self.saved_webs(), self.K / k, self.spider, self.world
+        self.K = self.browser.scale = k
+        w.works = [tuple(map(float, v)) for v in self.room_works()]
+        for src in list(w.sources):
+            w.clear_source(src)
+        w.moved.clear()
+        w.stamp.clear()
+        w.boards = []                                 # their size on the desktop changed: drop new ones
+        self.win_vel, self.win_rem, self._rects_seen = {}, {}, None
+        self.browser.active, self.browser.matched_tops = set(), set()
+        room = w.work_of(sp.x * f, sp.y * f)
+        self.spider = Spider(w, x=min(max(sp.x * f, room[0] + R), room[2] - R),
+                             y=min(max(sp.y * f, room[1] + R), room[3] - R))
+        self.put_back(webs)
+        self.cross = self.last_sig = self.dirty = None
+        self.refresh_windows()
+        self.update_all()
+
+    # ------------------------------------------------------------------ saved webs
+    def surface_token(self, source, cid):
+        """Identity of the window behind a collider source, or None if it has none worth remembering."""
+        if source == 'windows':
+            hwnd = int(str(cid).split('.')[0])
+        elif source.startswith('uia:'):
+            hwnd = int(source.split(':')[1])
+        else:
+            hwnd = self.browser.top_of.get(source)
+        return WE.window_token(hwnd) if hwnd else None
+
+    def saved_webs(self):
+        """The webs as they are now, with those still waiting for their windows."""
+        return webstore.snapshot(self.spider.weaver, self.world, self.K, self.surface_token) + self.pending_webs
+
+    def put_back(self, webs):
+        self.pending_webs = list(webs)
+        self.restore_until = time.monotonic() + RESTORE_WAIT_S
+
+    def restore_webs(self):
+        if not self.pending_webs:
+            return
+        late = time.monotonic() > self.restore_until
+        left = [w for w in self.pending_webs
+                if not webstore.restore(w, self.spider.weaver, self.world, self.K, self.surface_token, late)]
+        if len(left) != len(self.pending_webs):
+            self.pending_webs = left
+            self.update_all()
+
+    def save_webs(self):
+        if not self.settings['keep_webs']:
+            return
+        webs = self.saved_webs()
+        if webs != self.webs_saved and ST.write_json(self.webs_path, {'version': webstore.VERSION, 'webs': webs}):
+            self.webs_saved = webs
+
+    def clear_webs(self):
+        self.pending_webs = []
+        self.spider.weaver.clear(self.world)
+        self.update_all()
+
+    def respawn(self):
+        """The spider drops in again at the starting point; its webs stay."""
+        self.spider = Spider(self.world, weaver=self.spider.weaver)
+        self.update_all()
 
     def make_overlays(self):
         self.overlays = [Overlay(self, self.screen_for(self.qapp, mo), mo) for mo in self.mons]
@@ -308,14 +445,20 @@ class App:
             print('browser bridge listening on 127.0.0.1:%d' % self.browser.server.port, flush=True)
         else:
             print('browser bridge NOT available (%s); outer windows only' % self.browser.server.error, flush=True)
-        if self.use_uia:
-            self.uia.start()
+        self.set_uia(self.use_uia)
         if self.use_vision:
             self.capture.start()
             self.vision.start()
         if self.rect_finder:
             self.rect_finder.start()
+        if self.settings['keep_webs']:
+            self.put_back(webstore.load(ST.read_json(self.webs_path)))
         self.refresh_windows()
+        self.stimer = QtCore.QTimer()
+        self.stimer.timeout.connect(self.save_webs)
+        self.stimer.start(SAVE_WEBS_MS)
+        self.qapp.setQuitOnLastWindowClosed(False)    # closing the settings window must not end the app
+        self.tray = panel.Tray(self)
         self.wtimer = QtCore.QTimer()
         self.wtimer.timeout.connect(self.refresh_windows)
         self.wtimer.start(WINDOW_REFRESH_MS)
@@ -344,10 +487,12 @@ class App:
                 self._rects_seen = rects
                 self.world.set_source('vision', VIS.rect_colliders(rects, self.K))
         if self.use_uia:
+            own = self.tray.own_windows() if self.tray is not None else ()
             self.uia.set_targets([(t['hwnd'], t['rect'], t['class']) for t in tops
-                                  if not t['tool'] and not t.get('fullscreen')])
+                                  if not t['tool'] and not t.get('fullscreen') and t['hwnd'] not in own])
             self.update_uia()
         self.rebuild_windows()
+        self.restore_webs()
 
     def set_fullscreen(self, mons):
         """Hide the overlay of every monitor a fullscreen window (game, video, presentation) fills, and show it again
@@ -440,9 +585,7 @@ class App:
         elif what == 'board':
             self.spawn_board()
         elif what == 'mute':
-            self.sfx.muted = not self.sfx.muted
-            if self.sfx.muted:
-                self.mixer.voices = []
+            self.change('mute', not self.sfx.muted)
             print('sound', 'OFF' if self.sfx.muted else 'ON', flush=True)
         elif what == 'summon':
             c = self.cursor_game()
@@ -542,8 +685,8 @@ class App:
                 self.held.discard('board')
                 self.spawn_board()
             if 'clear_webs' in self.held:
-                self.spider.weaver.clear(self.world)
-                self.update_all()
+                self.held.discard('clear_webs')
+                self.clear_webs()
         docs = {h: r['doc'] for h, r in self.uia.snapshot().items() if r.get('doc')}
         if self.browser.update(self.tops, self.viewports, docs):
             self.rebuild_windows()
@@ -960,9 +1103,21 @@ def open_log(path=None):
     return path
 
 
+def only_copy():
+    """A named mutex, held until the process ends; None when another copy already runs (two would fight over the
+    hotkeys and the saved webs)."""
+    k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    k32.CreateMutexW.restype = wintypes.HANDLE
+    h = k32.CreateMutexW(None, False, 'Local\\DesktopPlayground')
+    if ctypes.get_last_error() == 183:                # ERROR_ALREADY_EXISTS
+        k32.CloseHandle(wintypes.HANDLE(h))
+        return None
+    return h or True
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Desktop Playground prototype')
-    ap.add_argument('--scale', type=float, default=3.0, help='physical screen pixels per game pixel (default 3)')
+    ap.add_argument('--scale', type=float, help='physical screen pixels per game pixel (default: the saved setting, 3)')
     ap.add_argument('--assets', help='local Webbed extraction (default %s or env DP_ASSETS)' % SP.DEFAULT_ASSETS)
     ap.add_argument('--controls', action='store_true', help='start in control mode')
     ap.add_argument('--vision', action='store_true',
@@ -973,21 +1128,28 @@ def main(argv=None):
                     help='show collision geometry (also Ctrl+Alt+D)')
     ap.add_argument('--mute', action='store_true', help='no sound effects (toggle with Ctrl+Alt+V)')
     a = ap.parse_args(argv)
+    if not only_copy():
+        print('Desktop Playground is already running (spider icon next to the clock).', flush=True)
+        return ALREADY_RUNNING
+    saved = ST.Settings()
+    scale = a.scale or saved['scale']                 # options win for this run and are not saved
     logpath = open_log()
     if logpath:
         print('log: %s' % logpath, flush=True)
     qapp = QtWidgets.QApplication(sys.argv[:1])
-    app = App(qapp, a.scale, SP.assets_dir(a.assets), a.debug, use_vision=a.vision, use_uia=not a.no_uia,
-              sound=not a.mute)
+    app = App(qapp, scale, SP.assets_dir(a.assets), a.debug, use_vision=a.vision, use_uia=saved['uia'] and not a.no_uia,
+              sound=not (a.mute or saved['mute']), settings=saved)
     app.start()
     if a.controls:
         app.set_controls(True)
     print('Desktop Playground: %d monitor(s), %d windows, scale %.1f. Ctrl+Alt+C control mode, Ctrl+Alt+S summon, '
           'Ctrl+Alt+Q quit.' % (len(app.mons), sum(1 for t in app.tops if not t['tool'] and not t['maximized']),
-                                a.scale), flush=True)
+                                scale), flush=True)
     try:
         return qapp.exec()
     finally:
+        app.save_webs()
+        app.tray.hide()
         app.stop()
         if app.audio_out is not None:
             app.audio_out.stop()
